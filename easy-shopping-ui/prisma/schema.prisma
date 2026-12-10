@@ -1,0 +1,251 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Offer {
+  id                        Int                         @id @default(autoincrement())
+  event_id                  Int?
+  title                     String?                     @db.VarChar(255)
+  description               String?
+  discount_value            String?                     @db.VarChar(100)
+  min_spend                 Decimal?                    @db.Decimal
+  max_discount_amount       Decimal?                    @db.Decimal
+  promo_code                String?                     @db.VarChar(100)
+  is_stackable              Boolean?                    @default(true)
+  is_store_constrained      Boolean?
+  is_brand_constrained      Boolean?
+  is_bank_constrained       Boolean?
+  start_date                DateTime?                   @db.Timestamp(6)
+  end_date                  DateTime?                   @db.Timestamp(6)
+  tier                      String?                     @db.VarChar(20)
+  offer_type                String?                     @db.VarChar(30)
+  channel                   String?                     @default("offline") @db.VarChar(10)
+  exclusions                String[]                    @default([])
+  source                    String?                     @default("store_official") @db.VarChar(50)
+  confidence_score          Decimal?                    @default(0.90) @db.Decimal(3, 2)
+  status                    String?                     @db.VarChar(50)
+  store_name                String?                     @db.VarChar(255)
+  brand_name                String?                     @db.VarChar(255)
+  locality                  String?                     @db.VarChar(255)
+  discount_percentage       Decimal?                    @db.Decimal
+  offer_bank_cards          offer_bank_cards[]
+  offer_brands              offer_brands[]
+  offer_clothing_categories offer_clothing_categories[]
+  offer_stores              offer_stores[]
+  sale_events               sale_events?                @relation(fields: [event_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  
+  // User Interaction Relations
+  reminders                 reminders[]
+  shares                    shares[]
+  wishlists                 wishlists[]
+
+  @@index([channel], map: "idx_offers_channel")
+  @@index([start_date, end_date], map: "idx_offers_dates")
+  @@index([exclusions], map: "idx_offers_exclusions", type: Gin)
+  @@index([tier], map: "idx_offers_tier")
+  @@map("offers")
+}
+
+model Store {
+  id                 Int               @id @default(autoincrement())
+  name               String?           @db.VarChar(100)
+  store_type         String?           @db.VarChar(50)
+  location_id        Int?
+  address_details    String?
+  tags               String[]          @default([])
+  category           String?           @default("Apparel & Clothing") @db.VarChar(50)
+  mall_name          String?           @db.VarChar(255)
+  floor_number       String?           @db.VarChar(255)
+  landmark           String?           @db.VarChar(255)
+  walking_directions String?           @db.VarChar(255)
+  offer_stores       offer_stores[]
+  store_inventory    store_inventory[]
+  locations          Location?         @relation(fields: [location_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tags], map: "idx_stores_tags", type: Gin)
+  @@map("stores")
+}
+
+model Location {
+  id             Int     @id @default(autoincrement())
+  city           String? @default("Pune") @db.VarChar(100)
+  micro_location String? @db.VarChar(100)
+  stores         Store[]
+
+  @@map("locations")
+}
+
+model bank_cards {
+  id               Int                @id @default(autoincrement())
+  bank_id          Int?
+  card_name        String?            @db.VarChar(100)
+  card_type        String?            @db.VarChar(50)
+  banks            banks?             @relation(fields: [bank_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  offer_bank_cards offer_bank_cards[]
+  user_saved_cards user_saved_cards[]
+}
+
+model banks {
+  id         Int          @id @default(autoincrement())
+  name       String?      @db.VarChar(100)
+  logo_url   String?      @db.VarChar(255)
+  bank_cards bank_cards[]
+
+  @@map("banks")
+}
+
+model brands {
+  id              Int               @id @default(autoincrement())
+  name            String?           @db.VarChar(100)
+  offer_brands    offer_brands[]
+  store_inventory store_inventory[]
+
+  @@map("brands")
+}
+
+model clothing_categories {
+  id                        Int                         @id @default(autoincrement())
+  master_category           String?                     @db.VarChar(100)
+  sub_category              String?                     @db.VarChar(100)
+  offer_clothing_categories offer_clothing_categories[]
+  store_inventory           store_inventory[]
+
+  @@map("clothing_categories")
+}
+
+model offer_bank_cards {
+  offer_id     Int?
+  bank_card_id Int?
+  id           Int         @id @default(autoincrement())
+  bank_cards   bank_cards? @relation(fields: [bank_card_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  offers       Offer?      @relation(fields: [offer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([offer_id, bank_card_id], map: "uq_offer_bank_cards")
+  @@map("offer_bank_cards")
+}
+
+model offer_brands {
+  offer_id Int?
+  brand_id Int?
+  id       Int     @id @default(autoincrement())
+  brands   brands? @relation(fields: [brand_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  offers   Offer?  @relation(fields: [offer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([offer_id, brand_id], map: "uq_offer_brands")
+  @@map("offer_brands")
+}
+
+model offer_clothing_categories {
+  offer_id             Int?
+  clothing_category_id Int?
+  id                   Int                  @id @default(autoincrement())
+  clothing_categories  clothing_categories? @relation(fields: [clothing_category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  offers               Offer?               @relation(fields: [offer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([offer_id, clothing_category_id], map: "uq_offer_clothing_categories")
+  @@map("offer_clothing_categories")
+}
+
+model offer_stores {
+  offer_id Int?
+  store_id Int?
+  id       Int     @id @default(autoincrement())
+  offers   Offer?  @relation(fields: [offer_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  stores   Store?  @relation(fields: [store_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([offer_id, store_id], map: "uq_offer_stores")
+  @@map("offer_stores")
+}
+
+model sale_events {
+  id         Int       @id @default(autoincrement())
+  event_name String?   @db.VarChar(255)
+  start_date DateTime? @db.Timestamp(6)
+  end_date   DateTime? @db.Timestamp(6)
+  offers     Offer[]
+
+  @@map("sale_events")
+}
+
+model store_inventory {
+  store_id             Int?
+  brand_id             Int?
+  clothing_category_id Int?
+  id                   Int                  @id @default(autoincrement())
+  brands               brands?              @relation(fields: [brand_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  clothing_categories  clothing_categories? @relation(fields: [clothing_category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  stores               Store?               @relation(fields: [store_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([store_id, brand_id, clothing_category_id], map: "uq_store_inventory")
+  @@map("store_inventory")
+}
+
+model user_saved_cards {
+  user_id      Int?
+  bank_card_id Int?
+  id           Int         @id @default(autoincrement())
+  bank_cards   bank_cards? @relation(fields: [bank_card_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users        users?      @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([user_id, bank_card_id], map: "uq_user_saved_cards")
+  @@map("user_saved_cards")
+}
+
+model users {
+  id               Int                @id @default(autoincrement())
+  name             String?            @db.VarChar(100)
+  email            String?            @unique @db.VarChar(100)
+  password         String?            @db.VarChar(255)
+  default_city     String?            @db.VarChar(100)
+  user_saved_cards user_saved_cards[]
+  wishlists        wishlists[]
+  reminders        reminders[]
+  shares           shares[]
+
+  @@map("users")
+}
+
+model wishlists {
+  id          Int       @id @default(autoincrement())
+  user_id     Int?
+  entity_type String?   @db.VarChar(50)
+  entity_id   Int?
+  saved_date  DateTime? @db.Timestamp(6)
+  
+  users       users?    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  offer       Offer?    @relation(fields: [entity_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "wishlists_offer_fkey")
+
+  @@unique([user_id, entity_type, entity_id], map: "uq_user_entity_wishlist")
+  @@map("wishlists")
+}
+
+model reminders {
+  id         Int       @id @default(autoincrement())
+  user_id    Int?
+  offer_id   Int?
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  
+  offers     Offer?    @relation(fields: [offer_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users      users?    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, offer_id], map: "uq_user_offer_reminders")
+  @@map("reminders")
+}
+
+model shares {
+  id          Int       @id @default(autoincrement())
+  user_id     Int?
+  offer_id    Int?
+  shared_with String?   @db.VarChar(255)
+  created_at  DateTime? @default(now()) @db.Timestamp(6)
+  
+  offers      Offer?    @relation(fields: [offer_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users       users?    @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@map("shares")
+}

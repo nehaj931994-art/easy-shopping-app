@@ -1,0 +1,256 @@
+import { useState } from 'react';
+import { Bell, BellRing, MessageCircle, X } from 'lucide-react';
+import { useAppStore } from '../store/appStore';
+import type { Promotion } from '../data/mockData';
+import { scheduleOfferReminder } from '../utils/scheduleOfferReminder';
+
+// =============================================================================
+// ReminderButton — WhatsApp-first reminder flow
+//   - If phone already stored → instant success toast (bypass modal)
+//   - If no phone → modal with +91 input + "Send to WhatsApp" button
+// =============================================================================
+
+interface ReminderButtonProps {
+  /** The upcoming promotion to set a reminder for */
+  promotion: Promotion;
+  /** Optional size override, defaults to "sm" */
+  size?: 'sm' | 'md';
+  /** Optional CSS class overrides */
+  className?: string;
+  /** Optional callback when reminder is set */
+  onReminderSet?: (promotion: Promotion) => void;
+}
+
+export default function ReminderButton({
+  promotion,
+  size = 'sm',
+  className = '',
+  onReminderSet,
+}: ReminderButtonProps) {
+  const activeReminders = useAppStore((s) => s.activeReminders);
+  const addReminder = useAppStore((s) => s.addReminder);
+  const removeReminder = useAppStore((s) => s.removeReminder);
+  const userPhone = useAppStore((s) => s.userPhone);
+  const setUserPhone = useAppStore((s) => s.setUserPhone);
+
+  const isReminded = activeReminders.some((p) => p.id === promotion.id);
+
+  // Modal state
+  const [showModal, setShowModal] = useState(false);
+  const [phoneInput, setPhoneInput] = useState('+91');
+  const [showToast, setShowToast] = useState(false);
+  const [phoneError, setPhoneError] = useState('');
+
+  // ── Trigger toast and auto-dismiss ──────────────────────────────────────
+  const triggerToast = () => {
+    setShowToast(true);
+    setTimeout(() => setShowToast(false), 3000);
+  };
+
+  // ── Validate Indian mobile: +91 followed by 10 digits ──────────────────
+  const isValidPhone = (phone: string): boolean => {
+    const cleaned = phone.replace(/\s/g, '');
+    return /^\+91[6-9]\d{9}$/.test(cleaned);
+  };
+
+  // ── Main click handler ─────────────────────────────────────────────────
+  const handleToggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+
+    if (isReminded) {
+      // Cancel reminder
+      removeReminder(promotion.id);
+      return;
+    }
+
+    // Check if phone already stored in global state
+    if (userPhone) {
+      // Bypass modal — instant success
+      addReminder(promotion);
+      scheduleOfferReminder(new Date(promotion.start_date), {
+        id: promotion.id,
+        title: promotion.title,
+        brand: promotion.brand_name,
+        discount: promotion.discount_percentage
+          ? `${promotion.discount_percentage}% Off`
+          : promotion.discount_flat
+            ? `₹${promotion.discount_flat} Off`
+            : 'Special Offer',
+      });
+      triggerToast();
+      onReminderSet?.(promotion);
+    } else {
+      // Show WhatsApp phone modal
+      setPhoneInput('+91');
+      setPhoneError('');
+      setShowModal(true);
+    }
+  };
+
+  // ── Modal: confirm WhatsApp reminder ───────────────────────────────────
+  const handleConfirmWhatsApp = () => {
+    if (!isValidPhone(phoneInput)) {
+      setPhoneError('Please enter a valid 10-digit Indian mobile number');
+      return;
+    }
+
+    // Save phone to global state
+    const cleaned = phoneInput.replace(/\s/g, '');
+    setUserPhone(cleaned);
+
+    // Add reminder
+    addReminder(promotion);
+    scheduleOfferReminder(new Date(promotion.start_date), {
+      id: promotion.id,
+      title: promotion.title,
+      brand: promotion.brand_name,
+      discount: promotion.discount_percentage
+        ? `${promotion.discount_percentage}% Off`
+        : promotion.discount_flat
+          ? `₹${promotion.discount_flat} Off`
+          : 'Special Offer',
+    });
+
+    setShowModal(false);
+    triggerToast();
+    onReminderSet?.(promotion);
+  };
+
+  // ── Sizing ─────────────────────────────────────────────────────────────
+  const sizeClasses = size === 'md' ? 'p-2' : 'p-1.5';
+  const iconSize = size === 'md' ? 'w-4.5 h-4.5' : 'w-4 h-4';
+
+  return (
+    <>
+      {/* ═══════════════════════════════════════════════════════════════════
+          Reminder Button
+          ═══════════════════════════════════════════════════════════════════ */}
+      <button
+        onClick={handleToggle}
+        className={`
+          ${sizeClasses}
+          rounded-full
+          bg-amber-50 shadow-md border border-amber-200
+          hover:bg-amber-100 hover:scale-110
+          active:scale-90 transition-all
+          ${isReminded ? 'ring-2 ring-amber-400 ring-offset-1' : ''}
+          ${className}
+        `}
+        title={isReminded ? 'Cancel Reminder' : 'Remind Me on WhatsApp'}
+      >
+        {isReminded ? (
+          <BellRing className={`${iconSize} text-amber-500`} />
+        ) : (
+          <Bell className={`${iconSize} text-amber-400`} />
+        )}
+      </button>
+
+      {/* ═══════════════════════════════════════════════════════════════════
+          WhatsApp Phone Modal
+          ═══════════════════════════════════════════════════════════════════ */}
+      {showModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4"
+          onClick={() => setShowModal(false)}
+        >
+          {/* Overlay */}
+          <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+
+          {/* Modal card */}
+          <div
+            className="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 animate-slide-up z-10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Close */}
+            <button
+              type="button"
+              onClick={() => setShowModal(false)}
+              className="absolute top-3 right-3 p-1 rounded-full hover:bg-gray-100 transition-colors"
+            >
+              <X className="w-5 h-5 text-gray-400" />
+            </button>
+
+            {/* WhatsApp icon */}
+            <div className="flex items-center justify-center mb-4">
+              <div className="w-16 h-16 rounded-full bg-[#25D366] flex items-center justify-center shadow-lg">
+                <MessageCircle className="w-9 h-9 text-white" fill="white" />
+              </div>
+            </div>
+
+            {/* Headline */}
+            <h3 className="text-lg font-bold text-gray-900 text-center mb-1">
+              Get notified on WhatsApp when this drops!
+            </h3>
+            <p className="text-sm text-gray-500 text-center mb-5">
+              We'll send you a WhatsApp message when{' '}
+              <span className="font-semibold text-gray-700">{promotion.brand_name}</span>'s
+              sale goes live.
+            </p>
+
+            {/* Phone input */}
+            <label className="block text-xs font-semibold text-gray-600 mb-1.5">
+              Your WhatsApp Number
+            </label>
+            <input
+              type="tel"
+              value={phoneInput}
+              onChange={(e) => {
+                // Keep +91 prefix, allow only digits after
+                const raw = e.target.value;
+                if (!raw.startsWith('+91')) {
+                  setPhoneInput('+91');
+                  return;
+                }
+                const afterPrefix = raw.slice(3).replace(/\D/g, '').slice(0, 10);
+                setPhoneInput(`+91 ${afterPrefix}`);
+                setPhoneError('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleConfirmWhatsApp();
+              }}
+              placeholder="+91 98765 43210"
+              className={`w-full px-4 py-3 rounded-xl border-2 text-base font-medium tracking-wide transition-colors outline-none ${
+                phoneError
+                  ? 'border-red-300 focus:border-red-500 bg-red-50'
+                  : 'border-gray-200 focus:border-[#25D366] bg-gray-50'
+              }`}
+              autoFocus
+            />
+            {phoneError && (
+              <p className="text-xs text-red-500 mt-1.5 flex items-center gap-1">
+                ⚠️ {phoneError}
+              </p>
+            )}
+
+            {/* Confirm button */}
+            <button
+              type="button"
+              onClick={handleConfirmWhatsApp}
+              className="mt-4 w-full py-3.5 rounded-xl text-base font-bold text-white bg-[#25D366] hover:bg-[#1ebe57] active:scale-[0.98] transition-all duration-200 shadow-lg shadow-green-200 flex items-center justify-center gap-2"
+            >
+              <MessageCircle className="w-5 h-5" fill="white" />
+              Send to WhatsApp
+            </button>
+
+            <p className="text-[10px] text-gray-400 text-center mt-3">
+              We'll only use this number to send sale reminders. No spam.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════
+          Success Toast — "WhatsApp Reminder Set! 💬"
+          ═══════════════════════════════════════════════════════════════════ */}
+      {showToast && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 animate-slide-up pointer-events-none">
+          <div className="bg-[#25D366] text-white px-6 py-3 rounded-full shadow-2xl flex items-center gap-2 text-sm font-semibold whitespace-nowrap">
+            <MessageCircle className="w-4 h-4" fill="white" />
+            WhatsApp Reminder Set! 💬
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

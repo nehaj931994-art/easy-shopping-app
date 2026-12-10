@@ -1,0 +1,1108 @@
+--
+-- PostgreSQL database dump
+--
+
+\restrict kr4x1DCRlqx5nqbOZ4nIwv6leQg8Ql9KxySXvOARRX0QDvcM0LObq8JrEa391th
+
+-- Dumped from database version 18.4
+-- Dumped by pg_dump version 18.4
+
+SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET transaction_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+
+--
+-- Name: public; Type: SCHEMA; Schema: -; Owner: postgres
+--
+
+-- *not* creating schema, since initdb creates it
+
+
+ALTER SCHEMA public OWNER TO postgres;
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: postgres
+--
+
+COMMENT ON SCHEMA public IS '';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: bank_cards; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.bank_cards (
+    id integer NOT NULL,
+    bank_id integer,
+    card_name character varying(100),
+    card_type character varying(50)
+);
+
+
+ALTER TABLE public.bank_cards OWNER TO postgres;
+
+--
+-- Name: banks; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.banks (
+    id integer NOT NULL,
+    name character varying(100),
+    logo_url character varying(255)
+);
+
+
+ALTER TABLE public.banks OWNER TO postgres;
+
+--
+-- Name: brands; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.brands (
+    id integer NOT NULL,
+    name character varying(100)
+);
+
+
+ALTER TABLE public.brands OWNER TO postgres;
+
+--
+-- Name: clothing_categories; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.clothing_categories (
+    id integer NOT NULL,
+    master_category character varying(100),
+    sub_category character varying(100)
+);
+
+
+ALTER TABLE public.clothing_categories OWNER TO postgres;
+
+--
+-- Name: locations; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.locations (
+    id integer NOT NULL,
+    city character varying(100) DEFAULT 'Pune'::character varying,
+    micro_location character varying(100)
+);
+
+
+ALTER TABLE public.locations OWNER TO postgres;
+
+--
+-- Name: offer_bank_cards; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.offer_bank_cards (
+    offer_id integer,
+    bank_card_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.offer_bank_cards OWNER TO postgres;
+
+--
+-- Name: offer_bank_cards_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.offer_bank_cards_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.offer_bank_cards_id_seq OWNER TO postgres;
+
+--
+-- Name: offer_bank_cards_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.offer_bank_cards_id_seq OWNED BY public.offer_bank_cards.id;
+
+
+--
+-- Name: offer_brands; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.offer_brands (
+    offer_id integer,
+    brand_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.offer_brands OWNER TO postgres;
+
+--
+-- Name: offer_brands_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.offer_brands_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.offer_brands_id_seq OWNER TO postgres;
+
+--
+-- Name: offer_brands_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.offer_brands_id_seq OWNED BY public.offer_brands.id;
+
+
+--
+-- Name: offer_clothing_categories; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.offer_clothing_categories (
+    offer_id integer,
+    clothing_category_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.offer_clothing_categories OWNER TO postgres;
+
+--
+-- Name: offer_clothing_categories_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.offer_clothing_categories_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.offer_clothing_categories_id_seq OWNER TO postgres;
+
+--
+-- Name: offer_clothing_categories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.offer_clothing_categories_id_seq OWNED BY public.offer_clothing_categories.id;
+
+
+--
+-- Name: offer_stores; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.offer_stores (
+    offer_id integer,
+    store_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.offer_stores OWNER TO postgres;
+
+--
+-- Name: offer_stores_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.offer_stores_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.offer_stores_id_seq OWNER TO postgres;
+
+--
+-- Name: offer_stores_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.offer_stores_id_seq OWNED BY public.offer_stores.id;
+
+
+--
+-- Name: offers; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.offers (
+    id integer NOT NULL,
+    event_id integer,
+    title character varying(255),
+    description text,
+    discount_value character varying(100),
+    min_spend numeric,
+    max_discount_amount numeric,
+    promo_code character varying(100),
+    is_stackable boolean DEFAULT true,
+    is_store_constrained boolean,
+    is_brand_constrained boolean,
+    is_bank_constrained boolean,
+    start_date timestamp without time zone,
+    end_date timestamp without time zone,
+    tier character varying(20),
+    offer_type character varying(30),
+    channel character varying(10) DEFAULT 'offline'::character varying,
+    exclusions text[] DEFAULT '{}'::text[],
+    source character varying(50) DEFAULT 'store_official'::character varying,
+    confidence_score numeric(3,2) DEFAULT 0.90,
+    CONSTRAINT ck_confidence_range CHECK (((confidence_score >= (0)::numeric) AND (confidence_score <= (1)::numeric))),
+    CONSTRAINT ck_offers_channel CHECK (((channel)::text = ANY (ARRAY[('online'::character varying)::text, ('offline'::character varying)::text, ('both'::character varying)::text])))
+);
+
+
+ALTER TABLE public.offers OWNER TO postgres;
+
+--
+-- Name: sale_events; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.sale_events (
+    id integer NOT NULL,
+    event_name character varying(255),
+    start_date timestamp without time zone,
+    end_date timestamp without time zone
+);
+
+
+ALTER TABLE public.sale_events OWNER TO postgres;
+
+--
+-- Name: store_inventory; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.store_inventory (
+    store_id integer,
+    brand_id integer,
+    clothing_category_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.store_inventory OWNER TO postgres;
+
+--
+-- Name: store_inventory_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.store_inventory_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.store_inventory_id_seq OWNER TO postgres;
+
+--
+-- Name: store_inventory_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.store_inventory_id_seq OWNED BY public.store_inventory.id;
+
+
+--
+-- Name: stores; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.stores (
+    id integer NOT NULL,
+    name character varying(100),
+    store_type character varying(50),
+    location_id integer,
+    address_details text,
+    tags text[] DEFAULT '{}'::text[],
+    category character varying(50) DEFAULT 'Apparel & Clothing'::character varying,
+    mall_name character varying(255),
+    floor_number character varying(255),
+    landmark character varying(255),
+    walking_directions character varying(255)
+);
+
+
+ALTER TABLE public.stores OWNER TO postgres;
+
+--
+-- Name: user_saved_cards; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.user_saved_cards (
+    user_id integer,
+    bank_card_id integer,
+    id integer NOT NULL
+);
+
+
+ALTER TABLE public.user_saved_cards OWNER TO postgres;
+
+--
+-- Name: user_saved_cards_id_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+CREATE SEQUENCE public.user_saved_cards_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+ALTER SEQUENCE public.user_saved_cards_id_seq OWNER TO postgres;
+
+--
+-- Name: user_saved_cards_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: postgres
+--
+
+ALTER SEQUENCE public.user_saved_cards_id_seq OWNED BY public.user_saved_cards.id;
+
+
+--
+-- Name: users; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.users (
+    id integer NOT NULL,
+    name character varying(100),
+    default_city character varying(100)
+);
+
+
+ALTER TABLE public.users OWNER TO postgres;
+
+--
+-- Name: wishlists; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.wishlists (
+    id integer NOT NULL,
+    user_id integer,
+    entity_type character varying(50),
+    entity_id integer,
+    saved_date timestamp without time zone
+);
+
+
+ALTER TABLE public.wishlists OWNER TO postgres;
+
+--
+-- Name: offer_bank_cards id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_bank_cards ALTER COLUMN id SET DEFAULT nextval('public.offer_bank_cards_id_seq'::regclass);
+
+
+--
+-- Name: offer_brands id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_brands ALTER COLUMN id SET DEFAULT nextval('public.offer_brands_id_seq'::regclass);
+
+
+--
+-- Name: offer_clothing_categories id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_clothing_categories ALTER COLUMN id SET DEFAULT nextval('public.offer_clothing_categories_id_seq'::regclass);
+
+
+--
+-- Name: offer_stores id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_stores ALTER COLUMN id SET DEFAULT nextval('public.offer_stores_id_seq'::regclass);
+
+
+--
+-- Name: store_inventory id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory ALTER COLUMN id SET DEFAULT nextval('public.store_inventory_id_seq'::regclass);
+
+
+--
+-- Name: user_saved_cards id; Type: DEFAULT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_saved_cards ALTER COLUMN id SET DEFAULT nextval('public.user_saved_cards_id_seq'::regclass);
+
+
+--
+-- Data for Name: bank_cards; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.bank_cards (id, bank_id, card_name, card_type) FROM stdin;
+1	1	HDFC Millennia	Credit
+2	2	SBI Cashback	Credit
+3	3	ICICI Amazon Pay	Credit
+4	4	Axis Neo	Credit
+101	1	Millennia Credit	Credit
+102	2	SimplyCLICK	Credit
+103	3	Flipkart Axis	Credit
+104	4	Amazon Pay	Credit
+1001	1001	Millennia Credit	Credit
+1002	1002	SimplyCLICK	Credit
+\.
+
+
+--
+-- Data for Name: banks; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.banks (id, name, logo_url) FROM stdin;
+1	HDFC Bank	https://example.com/hdfc.png
+2	SBI	https://example.com/sbi.png
+3	ICICI Bank	https://example.com/icici.png
+4	Axis Bank	https://example.com/axis.png
+1001	HDFC	hdfc_logo.png
+1002	SBI	sbi_logo.png
+1003	Axis	axis_logo.png
+1004	ICICI	icici_logo.png
+\.
+
+
+--
+-- Data for Name: brands; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.brands (id, name) FROM stdin;
+20	Lifestyle
+21	Westside
+22	Shoppers Stop
+23	Jaihind Retail
+24	Pallod
+25	Swamini Saree
+1	Levi's
+2	Biba
+3	Manyavar
+4	U.S. Polo Assn
+1001	Levi's
+1002	Westside
+1003	Jaihind Retail
+1004	Biba
+\.
+
+
+--
+-- Data for Name: clothing_categories; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.clothing_categories (id, master_category, sub_category) FROM stdin;
+10	Men	Ethnic Wear
+11	Men	Casual Shirts
+12	Women	Sarees
+13	Women	Dress Materials
+1	Menswear	Shirts
+2	Womenswear	Ethnic Wear
+3	Menswear	Ethnic Wear
+14	Women	Denim
+1001	Men	Shirts
+1002	Men	Jeans
+1003	Women	Dresses & Ethnic
+1004	Kids	Apparel
+\.
+
+
+--
+-- Data for Name: locations; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.locations (id, city, micro_location) FROM stdin;
+1	Pune	Phoenix Marketcity, Viman Nagar
+2	Pune	Laxmi Road / Deccan Gymkhana
+3	Pune	Camp / MG Road
+4	Pune	Kothrud
+1001	Pune	Camp
+1002	Pune	Viman Nagar
+1003	Pune	Baner
+\.
+
+
+--
+-- Data for Name: offer_bank_cards; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.offer_bank_cards (offer_id, bank_card_id, id) FROM stdin;
+2	1	1
+1002	101	2
+5003	1001	3
+5004	1002	4
+\.
+
+
+--
+-- Data for Name: offer_brands; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.offer_brands (offer_id, brand_id, id) FROM stdin;
+1	1	1
+1	4	2
+3	2	3
+3	3	4
+5001	1001	5
+5003	1004	6
+5004	1002	7
+\.
+
+
+--
+-- Data for Name: offer_clothing_categories; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.offer_clothing_categories (offer_id, clothing_category_id, id) FROM stdin;
+1000	10	1
+1001	11	2
+5001	1002	3
+5001	1003	4
+5002	1001	5
+5003	1003	6
+5004	1004	7
+\.
+
+
+--
+-- Data for Name: offer_stores; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.offer_stores (offer_id, store_id, id) FROM stdin;
+1	2	6
+1	3	7
+3	1	8
+3	4	9
+3	5	10
+1000	300	11
+1001	301	12
+5001	1003	13
+5002	1001	14
+5003	1004	15
+5004	1002	16
+\.
+
+
+--
+-- Data for Name: offers; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.offers (id, event_id, title, description, discount_value, min_spend, max_discount_amount, promo_code, is_stackable, is_store_constrained, is_brand_constrained, is_bank_constrained, start_date, end_date, tier, offer_type, channel, exclusions, source, confidence_score) FROM stdin;
+1	1	Flat 40% Off on Western Wear	Clearance sale on all western wear	40%	0	\N	\N	t	t	\N	f	2026-08-15 00:00:00	2026-08-31 23:59:59	\N	\N	offline	{}	store_official	0.90
+2	1	10% Instant Discount on HDFC	Additional discount using HDFC Credit Cards	10%	2500	1000	\N	t	f	\N	t	2026-08-15 00:00:00	2026-08-31 23:59:59	\N	\N	offline	{}	store_official	0.90
+3	2	Buy 2 Get 1 Free - Ethnic Collection	Exclusive festive offer on sarees and kurtas	B2G1	0	\N	\N	t	t	\N	f	2026-10-01 00:00:00	2026-10-25 23:59:59	\N	\N	offline	{}	store_official	0.90
+1000	50	Monsoon Clearance Event	Flat 40% off on all Men Ethnic & Formal Wear.	40% Off	\N	\N	\N	t	t	f	f	2026-07-01 00:00:00	2026-09-30 23:59:59	tier-1	\N	offline	{}	store_official	0.90
+1001	51	Levi's Denim Fest	Buy 2 Get 1 Free on all classic denim.	Offer	\N	\N	\N	t	f	t	f	2026-07-15 00:00:00	2026-09-15 23:59:59	tier-1	\N	offline	{}	store_official	0.90
+1002	\N	HDFC Millennia Offer	10% Cashback on HDFC Millennia Credit Cards	10%	5000.00	1500.00	\N	t	f	f	t	2026-01-01 00:00:00	2026-12-31 23:59:59	tier-2	\N	both	{}	store_official	0.90
+500	1	Myntra End of Reason Sale	Flat 50% off on top clothing brands online	50% Off	\N	\N	\N	t	\N	\N	\N	2026-08-01 00:00:00	2026-09-30 23:59:59	\N	percentage	online	{}	store_official	0.90
+501	1	Ajio Trendz Online Offer	Extra 30% off on minimum spend of ₹1999	₹500 Off	\N	\N	\N	t	\N	\N	\N	2026-08-01 00:00:00	2026-09-30 23:59:59	\N	flat	online	{}	store_official	0.90
+5001	1001	Buy 2 Get 1 Free	Exclusive denim offer	B2G1 Free	0	\N	\N	t	t	t	f	2026-08-01 00:00:00	2026-09-30 23:59:59	\N	bogo	offline	{}	store_official	0.90
+5002	1001	Flat 20% Off	Pre-festive discount on menswear	20% Off	1500	\N	\N	t	t	f	f	2026-08-01 00:00:00	2026-09-15 23:59:59	\N	percentage	offline	{}	store_official	0.90
+5003	1001	End of Reason Sale	Extra discount with HDFC cards	10% Off	2000	\N	\N	t	t	f	t	2026-08-01 00:00:00	2026-08-31 23:59:59	\N	percentage	online	{}	store_official	0.90
+5004	1001	Festive Cashback	Cashback on SBI SimplyCLICK	10% Cashback	3000	\N	\N	t	t	t	t	2026-08-15 00:00:00	2026-10-31 23:59:59	\N	cashback	offline	{}	store_official	0.90
+\.
+
+
+--
+-- Data for Name: sale_events; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.sale_events (id, event_name, start_date, end_date) FROM stdin;
+1	August End of Season Sale	2026-08-15 00:00:00	2026-08-31 23:59:59
+2	Pre-Diwali Fashion Fest	2026-10-01 00:00:00	2026-10-25 23:59:59
+50	Monsoon Clearance Event	2026-07-01 00:00:00	2026-09-30 23:59:59
+51	Denim Fest	2026-07-15 00:00:00	2026-09-15 23:59:59
+1001	Festive Season Kickoff	2026-08-01 00:00:00	2026-09-30 23:59:59
+\.
+
+
+--
+-- Data for Name: store_inventory; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.store_inventory (store_id, brand_id, clothing_category_id, id) FROM stdin;
+2	1	1	1
+2	4	1	2
+4	2	2	3
+1	3	3	4
+300	23	10	5
+301	21	13	6
+302	20	11	7
+\.
+
+
+--
+-- Data for Name: stores; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.stores (id, name, store_type, location_id, address_details, tags, category, mall_name, floor_number, landmark, walking_directions) FROM stdin;
+1	Jaihind Retail	Clothing Outlet	2	Laxmi Road Menswear Hub	{}	Apparel & Clothing	\N	\N	\N	\N
+2	Lifestyle	Department Store	1	Ground Floor, Phoenix Marketcity	{}	Apparel & Clothing	\N	\N	\N	\N
+3	Westside	Department Store	3	Moledina Road, Camp	{}	Apparel & Clothing	\N	\N	\N	\N
+4	Pallod	Ethnic Wear	2	Bhandarkar Road, Deccan	{}	Apparel & Clothing	\N	\N	\N	\N
+5	Swamini Sarees	Ethnic Wear	2	Kumthekar Road	{}	Apparel & Clothing	\N	\N	\N	\N
+300	Jaihind Retail	offline	1	MG Road, Camp, Pune	{ethnic,menswear}	Apparel & Clothing	\N	\N	\N	\N
+301	Westside	offline	3	Westend Mall, Baner, Pune	{fashion,clothing}	Apparel & Clothing	Westend Mall	\N	\N	\N
+302	Shoppers Stop	offline	2	Phoenix Marketcity, Viman Nagar, Pune	{multi-brand,department-store}	Apparel & Clothing	Phoenix Marketcity	\N	\N	\N
+400	Myntra	online	\N	Online Platform - Digital Storefront	{fashion,apparel,online-shopping}	Apparel & Clothing	Web / App	\N	\N	\N
+401	Ajio	online	\N	Online Platform - Digital Storefront	{fashion,apparel,trending}	Apparel & Clothing	Web / App	\N	\N	\N
+402	Tata CLiQ	online	\N	Online Platform - Digital Storefront	{luxury,apparel,brands}	Apparel & Clothing	Web / App	\N	\N	\N
+403	Flipkart Fashion	online	\N	Online Platform - Digital Storefront	{apparel,budget,family}	Apparel & Clothing	Web / App	\N	\N	\N
+1001	Jaihind Retail	offline	1001	MG Road, Camp	{ethnic,menswear}	Apparel & Clothing	\N	\N	\N	\N
+1002	Westside	offline	1003	Westend Mall, Baner	{fashion,clothing}	Apparel & Clothing	Westend Mall	\N	\N	\N
+1003	Levi's Store	offline	1002	Phoenix Marketcity	{denim,casual}	Apparel & Clothing	Phoenix Marketcity	\N	\N	\N
+1004	Myntra	online	\N	Online Platform	{fashion,online-shopping}	Apparel & Clothing	Web / App	\N	\N	\N
+1005	Ajio	online	\N	Online Platform	{fashion,trending}	Apparel & Clothing	Web / App	\N	\N	\N
+\.
+
+
+--
+-- Data for Name: user_saved_cards; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.user_saved_cards (user_id, bank_card_id, id) FROM stdin;
+900	101	1
+\.
+
+
+--
+-- Data for Name: users; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.users (id, name, default_city) FROM stdin;
+900	Swapnil	Pune
+\.
+
+
+--
+-- Data for Name: wishlists; Type: TABLE DATA; Schema: public; Owner: postgres
+--
+
+COPY public.wishlists (id, user_id, entity_type, entity_id, saved_date) FROM stdin;
+\.
+
+
+--
+-- Name: offer_bank_cards_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.offer_bank_cards_id_seq', 4, true);
+
+
+--
+-- Name: offer_brands_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.offer_brands_id_seq', 7, true);
+
+
+--
+-- Name: offer_clothing_categories_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.offer_clothing_categories_id_seq', 7, true);
+
+
+--
+-- Name: offer_stores_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.offer_stores_id_seq', 16, true);
+
+
+--
+-- Name: store_inventory_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.store_inventory_id_seq', 7, true);
+
+
+--
+-- Name: user_saved_cards_id_seq; Type: SEQUENCE SET; Schema: public; Owner: postgres
+--
+
+SELECT pg_catalog.setval('public.user_saved_cards_id_seq', 1, true);
+
+
+--
+-- Name: bank_cards bank_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bank_cards
+    ADD CONSTRAINT bank_cards_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: banks banks_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.banks
+    ADD CONSTRAINT banks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: brands brands_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.brands
+    ADD CONSTRAINT brands_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: clothing_categories clothing_categories_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.clothing_categories
+    ADD CONSTRAINT clothing_categories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: locations locations_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.locations
+    ADD CONSTRAINT locations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offer_bank_cards offer_bank_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_bank_cards
+    ADD CONSTRAINT offer_bank_cards_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offer_brands offer_brands_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_brands
+    ADD CONSTRAINT offer_brands_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offer_clothing_categories offer_clothing_categories_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_clothing_categories
+    ADD CONSTRAINT offer_clothing_categories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offer_stores offer_stores_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_stores
+    ADD CONSTRAINT offer_stores_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offers offers_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offers
+    ADD CONSTRAINT offers_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: sale_events sale_events_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.sale_events
+    ADD CONSTRAINT sale_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: store_inventory store_inventory_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory
+    ADD CONSTRAINT store_inventory_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stores stores_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stores
+    ADD CONSTRAINT stores_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: offer_bank_cards uq_offer_bank_cards; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_bank_cards
+    ADD CONSTRAINT uq_offer_bank_cards UNIQUE (offer_id, bank_card_id);
+
+
+--
+-- Name: offer_brands uq_offer_brands; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_brands
+    ADD CONSTRAINT uq_offer_brands UNIQUE (offer_id, brand_id);
+
+
+--
+-- Name: offer_clothing_categories uq_offer_clothing_categories; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_clothing_categories
+    ADD CONSTRAINT uq_offer_clothing_categories UNIQUE (offer_id, clothing_category_id);
+
+
+--
+-- Name: offer_stores uq_offer_stores; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_stores
+    ADD CONSTRAINT uq_offer_stores UNIQUE (offer_id, store_id);
+
+
+--
+-- Name: store_inventory uq_store_inventory; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory
+    ADD CONSTRAINT uq_store_inventory UNIQUE (store_id, brand_id, clothing_category_id);
+
+
+--
+-- Name: user_saved_cards uq_user_saved_cards; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_saved_cards
+    ADD CONSTRAINT uq_user_saved_cards UNIQUE (user_id, bank_card_id);
+
+
+--
+-- Name: user_saved_cards user_saved_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_saved_cards
+    ADD CONSTRAINT user_saved_cards_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: users users_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: wishlists wishlists_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.wishlists
+    ADD CONSTRAINT wishlists_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: idx_offers_channel; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX idx_offers_channel ON public.offers USING btree (channel);
+
+
+--
+-- Name: idx_offers_dates; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX idx_offers_dates ON public.offers USING btree (start_date, end_date);
+
+
+--
+-- Name: idx_offers_exclusions; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX idx_offers_exclusions ON public.offers USING gin (exclusions);
+
+
+--
+-- Name: idx_offers_tier; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX idx_offers_tier ON public.offers USING btree (tier);
+
+
+--
+-- Name: idx_stores_tags; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX idx_stores_tags ON public.stores USING gin (tags);
+
+
+--
+-- Name: bank_cards bank_cards_bank_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.bank_cards
+    ADD CONSTRAINT bank_cards_bank_id_fkey FOREIGN KEY (bank_id) REFERENCES public.banks(id);
+
+
+--
+-- Name: offer_bank_cards offer_bank_cards_bank_card_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_bank_cards
+    ADD CONSTRAINT offer_bank_cards_bank_card_id_fkey FOREIGN KEY (bank_card_id) REFERENCES public.bank_cards(id);
+
+
+--
+-- Name: offer_bank_cards offer_bank_cards_offer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_bank_cards
+    ADD CONSTRAINT offer_bank_cards_offer_id_fkey FOREIGN KEY (offer_id) REFERENCES public.offers(id);
+
+
+--
+-- Name: offer_brands offer_brands_brand_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_brands
+    ADD CONSTRAINT offer_brands_brand_id_fkey FOREIGN KEY (brand_id) REFERENCES public.brands(id);
+
+
+--
+-- Name: offer_brands offer_brands_offer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_brands
+    ADD CONSTRAINT offer_brands_offer_id_fkey FOREIGN KEY (offer_id) REFERENCES public.offers(id);
+
+
+--
+-- Name: offer_clothing_categories offer_clothing_categories_clothing_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_clothing_categories
+    ADD CONSTRAINT offer_clothing_categories_clothing_category_id_fkey FOREIGN KEY (clothing_category_id) REFERENCES public.clothing_categories(id);
+
+
+--
+-- Name: offer_clothing_categories offer_clothing_categories_offer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_clothing_categories
+    ADD CONSTRAINT offer_clothing_categories_offer_id_fkey FOREIGN KEY (offer_id) REFERENCES public.offers(id);
+
+
+--
+-- Name: offer_stores offer_stores_offer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_stores
+    ADD CONSTRAINT offer_stores_offer_id_fkey FOREIGN KEY (offer_id) REFERENCES public.offers(id);
+
+
+--
+-- Name: offer_stores offer_stores_store_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offer_stores
+    ADD CONSTRAINT offer_stores_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
+
+--
+-- Name: offers offers_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.offers
+    ADD CONSTRAINT offers_event_id_fkey FOREIGN KEY (event_id) REFERENCES public.sale_events(id);
+
+
+--
+-- Name: store_inventory store_inventory_brand_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory
+    ADD CONSTRAINT store_inventory_brand_id_fkey FOREIGN KEY (brand_id) REFERENCES public.brands(id);
+
+
+--
+-- Name: store_inventory store_inventory_clothing_category_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory
+    ADD CONSTRAINT store_inventory_clothing_category_id_fkey FOREIGN KEY (clothing_category_id) REFERENCES public.clothing_categories(id);
+
+
+--
+-- Name: store_inventory store_inventory_store_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.store_inventory
+    ADD CONSTRAINT store_inventory_store_id_fkey FOREIGN KEY (store_id) REFERENCES public.stores(id);
+
+
+--
+-- Name: stores stores_location_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stores
+    ADD CONSTRAINT stores_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.locations(id);
+
+
+--
+-- Name: user_saved_cards user_saved_cards_bank_card_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_saved_cards
+    ADD CONSTRAINT user_saved_cards_bank_card_id_fkey FOREIGN KEY (bank_card_id) REFERENCES public.bank_cards(id);
+
+
+--
+-- Name: user_saved_cards user_saved_cards_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.user_saved_cards
+    ADD CONSTRAINT user_saved_cards_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: wishlists wishlists_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.wishlists
+    ADD CONSTRAINT wishlists_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: SCHEMA public; Type: ACL; Schema: -; Owner: postgres
+--
+
+REVOKE USAGE ON SCHEMA public FROM PUBLIC;
+GRANT ALL ON SCHEMA public TO PUBLIC;
+
+
+--
+-- PostgreSQL database dump complete
+--
+
+\unrestrict kr4x1DCRlqx5nqbOZ4nIwv6leQg8Ql9KxySXvOARRX0QDvcM0LObq8JrEa391th
+

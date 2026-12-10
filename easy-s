@@ -1,0 +1,278 @@
+import { create } from 'zustand';
+import type {
+  Store,
+  Mall,
+  Promotion,
+  BankRule,
+  UserCard,
+  ShoppingMission,
+  OnlineOption,
+  Membership,
+} from '../data/mockData';
+import {
+  mockStores,
+  mockMalls,
+  mockPromotions,
+  mockBankRules,
+  mockUserCards,
+  mockMissions,
+  mockOnlineOptions,
+  mockMemberships,
+  getActivePromotions,
+  filterApparelStores,
+  matchBankRulesToUserCards,
+} from '../data/mockData';
+
+// =============================================================================
+// Location State (set by Gatekeeper)
+// =============================================================================
+export type GeoStep =
+  | 'initializing'
+  | 'detecting'
+  | 'allowed_pune'
+  | 'outside'
+  | 'denied'
+  | 'manual';
+
+export interface LocationState {
+  step: GeoStep;
+  latitude: number | null;
+  longitude: number | null;
+  city: string;
+  fullAddress: string;
+  neighborhood: string | null;
+}
+
+// =============================================================================
+// App Store Interface
+// =============================================================================
+// =============================================================================
+// Intent Filters (set by IntentDetailsScreen between Preferences and Dashboard)
+// =============================================================================
+export interface IntentFilters {
+  categories: string[];      // e.g., ["Men", "Women", "Kids"]
+  clothingTypes: string[];   // e.g., ["T-Shirts", "Jeans", "Dresses"]
+  budget: number | null;     // max budget in ₹, e.g., 500
+  applied: boolean;          // whether filters have been applied
+}
+
+export interface AppState {
+  // Data
+  stores: Store[];
+  malls: Mall[];
+  promotions: Promotion[];
+  onlineOptions: OnlineOption[];
+  bankRules: BankRule[];
+  userCards: UserCard[];
+  missions: ShoppingMission[];
+  memberships: Membership[];
+
+  // Derived / Filtered
+  activePromotions: Promotion[];
+  apparelStores: Store[];
+  matchedBankRules: BankRule[];
+
+  // Location (connected to Gatekeeper)
+  location: LocationState;
+  setLocation: (location: LocationState) => void;
+  resetLocation: () => void;
+
+  // Intent Filters (Screen 3 → Screen 4)
+  intentFilters: IntentFilters;
+  setIntentFilters: (filters: IntentFilters) => void;
+  clearIntentFilters: () => void;
+
+  // Active tab
+  activeTab: 'stores' | 'offers' | 'compare' | 'planner' | 'payment';
+  setActiveTab: (tab: AppState['activeTab']) => void;
+
+  // Query state
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+
+  // Selected items
+  selectedStoreId: string | null;
+  selectedOfferId: string | null;
+  setSelectedStoreId: (id: string | null) => void;
+  setSelectedOfferId: (id: string | null) => void;
+
+  // Wallet
+  addCard: (card: UserCard) => void;
+  removeCard: (cardId: string) => void;
+
+  // Refresh derived data
+  recomputeDerived: () => void;
+
+  // Wishlist & Reminders
+  wishlistedItems: Promotion[];
+  activeReminders: Promotion[];
+  addToWishlist: (promotion: Promotion) => void;
+  removeFromWishlist: (promotionId: string) => void;
+  addReminder: (promotion: Promotion) => void;
+  removeReminder: (promotionId: string) => void;
+
+  // WhatsApp Integration
+  userPhone: string | null;
+  setUserPhone: (phone: string) => void;
+
+  // Mission management
+  addMission: (mission: ShoppingMission) => void;
+  updateMission: (missionId: string, updates: Partial<ShoppingMission>) => void;
+  removeMission: (missionId: string) => void;
+}
+
+// =============================================================================
+// Default / Initial State
+// =============================================================================
+const initialActivePromotions = getActivePromotions(mockPromotions);
+const initialApparelStores = filterApparelStores(mockStores);
+const initialMatchedBankRules = matchBankRulesToUserCards(mockBankRules, mockUserCards);
+
+export const useAppStore = create<AppState>((set, get) => ({
+  // --- Raw data ---
+  stores: mockStores,
+  malls: mockMalls,
+  promotions: mockPromotions,
+  onlineOptions: mockOnlineOptions,
+  bankRules: mockBankRules,
+  userCards: mockUserCards,
+  missions: mockMissions,
+  memberships: mockMemberships,
+
+  // --- Derived ---
+  activePromotions: initialActivePromotions,
+  apparelStores: initialApparelStores,
+  matchedBankRules: initialMatchedBankRules,
+
+  // --- Location ---
+  location: {
+    step: 'initializing',
+    latitude: null,
+    longitude: null,
+    city: '',
+    fullAddress: '',
+    neighborhood: null,
+  },
+  setLocation: (location) => set({ location }),
+
+  // Reset location to initial state (for "Change Location" flow)
+  resetLocation: () =>
+    set({
+      location: {
+        step: 'initializing',
+        latitude: null,
+        longitude: null,
+        city: '',
+        fullAddress: '',
+        neighborhood: null,
+      },
+    }),
+
+  // --- Intent Filters ---
+  intentFilters: {
+    categories: [],
+    clothingTypes: [],
+    budget: null,
+    applied: false,
+  },
+  setIntentFilters: (filters) => set({ intentFilters: filters }),
+  clearIntentFilters: () =>
+    set({
+      intentFilters: {
+        categories: [],
+        clothingTypes: [],
+        budget: null,
+        applied: false,
+      },
+    }),
+
+  // --- Active tab ---
+  activeTab: 'stores',
+  setActiveTab: (tab) => set({ activeTab: tab }),
+
+  // --- Search ---
+  searchQuery: '',
+  setSearchQuery: (query) => set({ searchQuery: query }),
+
+  // --- Selection ---
+  selectedStoreId: null,
+  selectedOfferId: null,
+  setSelectedStoreId: (id) => set({ selectedStoreId: id }),
+  setSelectedOfferId: (id) => set({ selectedOfferId: id }),
+
+  // --- Wallet ---
+  addCard: (card) => {
+    const currentCards = get().userCards;
+    const exists = currentCards.some((c) => c.card_id === card.card_id);
+    if (exists) return;
+    const newCards = [...currentCards, card];
+    set({ userCards: newCards });
+    const newMatched = matchBankRulesToUserCards(get().bankRules, newCards);
+    set({ matchedBankRules: newMatched });
+  },
+  removeCard: (cardId) => {
+    const newCards = get().userCards.filter((c) => c.card_id !== cardId);
+    set({ userCards: newCards });
+    const newMatched = matchBankRulesToUserCards(get().bankRules, newCards);
+    set({ matchedBankRules: newMatched });
+  },
+
+  // --- Recompute ---
+  recomputeDerived: () => {
+    const { promotions, stores, bankRules, userCards } = get();
+    set({
+      activePromotions: getActivePromotions(promotions),
+      apparelStores: filterApparelStores(stores),
+      matchedBankRules: matchBankRulesToUserCards(bankRules, userCards),
+    });
+  },
+
+  // --- Wishlist & Reminders ---
+  wishlistedItems: [],
+  activeReminders: [],
+  addToWishlist: (promotion) => {
+    set((state) => {
+      if (state.wishlistedItems.some((p) => p.id === promotion.id)) return state;
+      return { wishlistedItems: [...state.wishlistedItems, promotion] };
+    });
+  },
+  removeFromWishlist: (promotionId) => {
+    set((state) => ({
+      wishlistedItems: state.wishlistedItems.filter((p) => p.id !== promotionId),
+    }));
+  },
+  addReminder: (promotion) => {
+    set((state) => {
+      if (state.activeReminders.some((p) => p.id === promotion.id)) return state;
+      return { activeReminders: [...state.activeReminders, promotion] };
+    });
+  },
+  removeReminder: (promotionId) => {
+    set((state) => ({
+      activeReminders: state.activeReminders.filter((p) => p.id !== promotionId),
+    }));
+  },
+
+  // --- WhatsApp Integration ---
+  userPhone: null,
+  setUserPhone: (phone) => set({ userPhone: phone }),
+
+  // --- Missions ---
+  addMission: (mission) => {
+    set((state) => ({ missions: [...state.missions, mission] }));
+  },
+  updateMission: (missionId, updates) => {
+    set((state) => ({
+      missions: state.missions.map((m) =>
+        m.mission_id === missionId
+          ? { ...m, ...updates, updated_at: new Date().toISOString() }
+          : m,
+      ),
+    }));
+  },
+  removeMission: (missionId) => {
+    set((state) => ({
+      missions: state.missions.filter((m) => m.mission_id !== missionId),
+    }));
+  },
+}));

@@ -1,0 +1,6 @@
+ID,Type,Status,Title,Merchant,Description,Start Date,End Date,Area,Mall Name,Address,Is Online,Applicable Cards,Bank,Bank Discount,Bank Max Cap
+offer_1,Store,Ongoing,Monsoon Clearance Event,Jaihind Retail,Flat 40% off on all Men's Ethnic & Formal Wear.,2026-07-15,2026-07-30,Laxmi Road,,Jaihind Retail Laxmi Road Pune,FALSE,HDFC Credit Card; SBI Debit Card,HDFC,Extra 10% Off,₹1500
+offer_2,Brand,Ongoing,Levi's Denim Fest,Levi's,Buy 2 Get 1 Free on all classic denim.,2026-07-10,2026-07-31,Viman Nagar,Phoenix Marketcity,Ground Floor Phoenix Marketcity Pune,FALSE,ICICI Credit Card,ICICI,5% Cashback,₹1000
+offer_3,Brand,Ongoing,Shoppers Stop Mid-Season Sale,Shoppers Stop,Up to 50% off top apparel brands.,2026-07-01,2026-08-05,Online,,www.shoppersstop.com,TRUE,Axis Bank Credit Card,Axis Bank,15% Instant Discount,₹2000
+offer_4,Brand,Upcoming,Westside Pre-Festive Collection Launch,Westside,Early bird access to festive wear.,2026-08-10,2026-08-25,Camp,,Moledina Road Camp Pune,FALSE,HDFC Credit Card,HDFC,Flat ₹500 Off,₹500
+offer_5,Store,Upcoming,Jaihind Retail Wedding Preview,Jaihind Retail,Exclusive showcase of upcoming wedding collections.,2026-08-15,2026-09-05,Kothrud,,Karve Road Pune,FALSE,SBI Platinum Credit Card,SBI,5X Reward Points,N/A
