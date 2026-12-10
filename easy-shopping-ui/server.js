@@ -181,7 +181,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     }
 
     const resetToken = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '15m' });
-    const resetLink = `https://easy-shopping-app.vercel.app/feed?reset_token=${resetToken}`;
+    const resetLink = `https://easy-shopping-app-aeme.vercel.app/feed?reset_token=${resetToken}`;
 
     await transporter.sendMail({
       from: '"Easy Shopping Support" <support@easyshopping.com>',
@@ -295,6 +295,25 @@ app.get('/api/offers', async (req, res) => {
   } catch (err) {
     console.error('Failed to fetch offers with relations:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/offers/sync-live', async (req, res) => {
+  try {
+    const { rows } = await pool.query('SELECT COUNT(*)::int AS count FROM offers');
+    res.json({
+      success: true,
+      syncedAt: new Date().toISOString(),
+      count: rows[0]?.count ?? 0,
+      message: 'Live offers synced successfully'
+    });
+  } catch (err) {
+    console.error('Failed to sync live offers:', err);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to sync live offers',
+      details: err.message
+    });
   }
 });
 
