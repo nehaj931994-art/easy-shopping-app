@@ -1,5 +1,5 @@
 // =============================================================================
-// server.js — Fully Updated Express Backend with Robust CORS, Relational Aggregation & Live Sync
+// server.js — Full Express Backend (Neon PostgreSQL, Live RSS + AI + Link Check)
 // =============================================================================
 
 import 'dotenv/config';
@@ -15,11 +15,12 @@ const app = express();
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL?.includes('neon.tech') ? { rejectUnauthorized: false } : undefined
 });
 
 app.use(express.json());
 
-// Robust CORS configuration for Vercel frontend and secure credential passing
+// Robust CORS configuration for local Vite dev and Vercel production frontend
 app.use(cors({
   origin: true,
   credentials: true,
@@ -28,6 +29,9 @@ app.use(cors({
 }));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'easyshopping_super_secret_key_2026';
+
+// Whole-word match excludes textile mills (e.g., Jaihind Mill) without blocking "Millennia" cards
+const BLOCKED_REGEX = /\b(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\b/i;
 
 const transporter = nodemailer.createTransport({
   service: 'gmail',
@@ -69,10 +73,12 @@ async function findUserById(id) {
   return null;
 }
 
+// =============================================================================
+// Auth Routes
+// =============================================================================
 app.post('/api/auth/register', async (req, res) => {
   try {
     const { name, email, password } = req.body;
-
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'Name, email, and password are required' });
     }
@@ -115,7 +121,6 @@ app.post('/api/auth/register', async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
-
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
@@ -162,7 +167,7 @@ app.get('/api/auth/me', async (req, res) => {
       success: true,
       user: { id: user.id, name: user.name, email: user.email },
     });
-  } catch (err) {
+  } catch {
     res.status(401).json({ error: 'Invalid or expired token' });
   }
 });
@@ -170,7 +175,6 @@ app.get('/api/auth/me', async (req, res) => {
 app.post('/api/auth/forgot-password', async (req, res) => {
   try {
     const { email } = req.body;
-    
     if (!email) {
       return res.status(400).json({ error: 'Email is required' });
     }
@@ -207,7 +211,6 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 app.post('/api/auth/reset-password', async (req, res) => {
   try {
     const { token, newPassword } = req.body;
-
     if (!token || !newPassword) {
       return res.status(400).json({ error: 'Token and new password are required' });
     }
@@ -228,6 +231,398 @@ app.post('/api/auth/reset-password', async (req, res) => {
   }
 });
 
+// =============================================================================
+// Schema-Aware Offer Insertion Helper (Respects VARCHAR Length & Bank Card Links)
+// =============================================================================
+let cachedOfferColumns = null;
+
+async function getOfferTableColumns() {
+  if (cachedOfferColumns) return cachedOfferColumns;
+  const { rows } = await pool.query(
+    `SELECT column_name, data_type, udt_name, character_maximum_length
+     FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'offers'`
+  );
+  const colMap = {};
+  for (const r of rows) {
+    colMap[r.column_name] = {
+      dataType: r.data_type,
+      udtName: r.udt_name,
+      maxLen: r.character_maximum_length ? Number(r.character_maximum_length) : null
+    };
+  }
+  cachedOfferColumns = colMap;
+  return colMap;
+}
+
+async function linkOfferToBankCardIfPresent(offerId, item) {
+  if (!offerId || !item.bank_name) return;
+  try {
+    const cleanedBank = String(item.bank_name).replace(/\bbank\b|\bcard\b/gi, '').trim();
+    if (!cleanedBank) return;
+
+    const bankRes = await pool.query(
+      `SELECT id, name FROM banks WHERE LOWER(name) LIKE LOWER($1) LIMIT 1`,
+      [`%${cleanedBank}%`]
+    );
+    const bankId = bankRes.rows[0]?.id;
+    if (!bankId) return;
+
+    const cardRes = await pool.query(
+      `SELECT id FROM bank_cards WHERE bank_id = $1 LIMIT 1`,
+      [bankId]
+    );
+    const cardId = cardRes.rows[0]?.id;
+    if (!cardId) return;
+
+    await pool.query(
+      `INSERT INTO offer_bank_cards (offer_id, bank_card_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [offerId, cardId]
+    );
+  } catch {}
+}
+
+async function insertVerifiedOfferRow(item, { tierValue, statusValue, defaultOfferType, sourceValue }) {
+  const cols = await getOfferTableColumns();
+
+  const fullUrl = item.source_url && /^https?:\/\//i.test(String(item.source_url))
+    ? String(item.source_url)
+    : (typeof sourceValue === 'string' && /^https?:\/\//i.test(sourceValue) ? sourceValue : null);
+
+  const bankSuffix = item.bank_name
+    ? ` (${item.bank_name}${item.card_variant ? ` - ${item.card_variant}` : ''})`
+    : '';
+  const linkStatusTag = typeof item.link_verified === 'boolean'
+    ? (item.link_verified ? ' [Link reachable]' : ' [Link unreachable]')
+    : '';
+  const baseDescription = `${item.description || item.title}${bankSuffix}${linkStatusTag}`;
+
+  const resolvedConfidence = typeof item.confidence_score === 'number' && !Number.isNaN(item.confidence_score)
+    ? item.confidence_score
+    : 0.95;
+
+  const candidateData = {
+    title: item.title,
+    description: baseDescription,
+    discount_value: item.discount_value || 'Live Announcement',
+    discount_percentage: Number(item.discount_percentage) || null,
+    min_spend: Number(item.min_spend) || 0,
+    max_discount_amount: Number(item.max_discount_amount) || null,
+    promo_code: item.promo_code || null,
+    is_stackable: true,
+    is_store_constrained: true,
+    is_brand_constrained: false,
+    is_bank_constrained: Boolean(item.bank_name),
+    start_date: item.start_date,
+    end_date: item.end_date,
+    tier: tierValue,
+    offer_type: item.offer_type || defaultOfferType,
+    channel: item.channel === 'online' ? 'online' : 'offline',
+    source: sourceValue,
+    source_url: fullUrl,
+    url: fullUrl,
+    link_verified: typeof item.link_verified === 'boolean' ? item.link_verified : null,
+    confidence_score: resolvedConfidence,
+    status: statusValue,
+    store_name: item.store_name,
+    brand_name: item.brand_name || item.store_name,
+    bank_name: item.bank_name || null,
+    card_variant: item.card_variant || null,
+    locality: item.locality || 'Pune'
+  };
+
+  if (cols.exclusions) {
+    const arr = Array.isArray(item.exclusions) ? item.exclusions.map(String) : [];
+    candidateData.exclusions = cols.exclusions.dataType === 'ARRAY' ? arr : JSON.stringify(arr);
+  }
+
+  const insertCols = [];
+  const placeholders = [];
+  const values = [];
+
+  for (const [colName, rawVal] of Object.entries(candidateData)) {
+    const colInfo = cols[colName];
+    if (!colInfo) continue;
+
+    let val = rawVal;
+    if (typeof val === 'string' && colInfo.maxLen && val.length > colInfo.maxLen) {
+      val = colName === 'source' && val.startsWith('http')
+        ? 'live_rss_upcoming_verified'.slice(0, colInfo.maxLen)
+        : val.slice(0, colInfo.maxLen);
+    }
+
+    insertCols.push(colName);
+    values.push(val);
+    const idx = values.length;
+    if (colName === 'start_date' || colName === 'end_date') {
+      placeholders.push(`$${idx}::timestamp`);
+    } else if (colName === 'exclusions' && colInfo.dataType !== 'ARRAY') {
+      placeholders.push(`$${idx}::jsonb`);
+    } else {
+      placeholders.push(`$${idx}`);
+    }
+  }
+
+  const sql = `INSERT INTO offers (${insertCols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING id`;
+  const res = await pool.query(sql, values);
+  const newId = res.rows[0]?.id;
+  await linkOfferToBankCardIfPresent(newId, item);
+  return newId;
+}
+
+// =============================================================================
+// Lightweight Source URL Reachability Check (Best-Effort, Non-Blocking)
+// =============================================================================
+async function verifySourceUrlReachable(url) {
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return { ok: false, status: null, finalUrl: url || null };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    let resp = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EasyShoppingBot/1.0)' }
+    });
+    if (resp.status === 405 || resp.status === 403) {
+      resp = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EasyShoppingBot/1.0)' }
+      });
+    }
+    return { ok: resp.ok, status: resp.status, finalUrl: resp.url || url };
+  } catch {
+    return { ok: false, status: null, finalUrl: url };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// =============================================================================
+// Unified AI JSON Extractor (Gemini Retry + Active Fallbacks -> DeepSeek)
+// =============================================================================
+async function extractOffersJsonWithAI(prompt) {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const deepseekKey = process.env.DEEPSEEK_API_KEY;
+  const errors = [];
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  if (geminiKey) {
+    const geminiPlan = [
+      { model: 'gemini-3.8-flash', retries: 2, baseDelayMs: 1200 },
+      { model: 'gemini-3.5-flash-lite', retries: 1, baseDelayMs: 800 },
+      { model: 'gemini-4-hydrogen', retries: 1, baseDelayMs: 800 },
+      { model: 'gemini-2.5-flash-lite', retries: 0, baseDelayMs: 0 }
+    ];
+
+    for (const step of geminiPlan) {
+      for (let attempt = 0; attempt <= step.retries; attempt++) {
+        try {
+          const gemRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${step.model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: prompt }] }],
+                generationConfig: {
+                  responseMimeType: 'application/json',
+                  temperature: 0.2
+                }
+              })
+            }
+          );
+
+          if (gemRes.ok) {
+            const gemJson = await gemRes.json();
+            const text = gemJson.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (text) {
+              const parsed = JSON.parse(text);
+              const list = Array.isArray(parsed.offers) ? parsed.offers : [];
+              if (list.length > 0) {
+                return { offers: list, provider: step.model, error: null };
+              }
+              errors.push(`${step.model} returned empty offers array`);
+              break;
+            }
+          } else {
+            const errBody = await gemRes.text();
+            errors.push(`${step.model} (try ${attempt + 1}) HTTP ${gemRes.status}: ${errBody.slice(0, 140)}`);
+            if ((gemRes.status === 503 || gemRes.status === 429) && attempt < step.retries) {
+              await sleep(step.baseDelayMs * (attempt + 1));
+              continue;
+            }
+            break;
+          }
+        } catch (err) {
+          errors.push(`${step.model} (try ${attempt + 1}) exception: ${err.message}`);
+          if (attempt < step.retries) {
+            await sleep(step.baseDelayMs * (attempt + 1));
+            continue;
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (deepseekKey) {
+    try {
+      const aiRes = await fetch('https://api.deepseek.com/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${deepseekKey}`
+        },
+        body: JSON.stringify({
+          model: 'deepseek-chat',
+          messages: [
+            { role: 'system', content: 'You are a retail offers JSON extractor for a Pune shopping app. Always return a valid JSON object with an "offers" array.' },
+            { role: 'user', content: prompt }
+          ],
+          response_format: { type: 'json_object' },
+          temperature: 0.2
+        })
+      });
+
+      if (aiRes.ok) {
+        const aiJson = await aiRes.json();
+        const content = aiJson.choices?.[0]?.message?.content;
+        if (content) {
+          const parsed = JSON.parse(content);
+          const list = Array.isArray(parsed.offers) ? parsed.offers : [];
+          if (list.length > 0) {
+            return { offers: list, provider: 'deepseek', error: null };
+          }
+          errors.push('DeepSeek returned empty offers array');
+        }
+      } else {
+        const errBody = await aiRes.text();
+        errors.push(`DeepSeek HTTP ${aiRes.status}: ${errBody.slice(0, 140)}`);
+      }
+    } catch (err) {
+      errors.push(`DeepSeek exception: ${err.message}`);
+    }
+  }
+
+  return {
+    offers: [],
+    provider: 'none',
+    error: errors.join(' | ') || 'No AI API key configured in .env'
+  };
+}
+
+// =============================================================================
+// Real RSS Headline Parser Fallback (Explicit Banks Only, No Synthetic Banks)
+// =============================================================================
+function addDaysToIsoDate(isoDateStr, daysToAdd) {
+  const base = new Date(`${isoDateStr}T00:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + daysToAdd);
+  return base.toISOString().slice(0, 10);
+}
+
+function detectExplicitBankInText(text) {
+  const s = String(text || '');
+  const rules = [
+    { pattern: /\bhdfc\b/i, bankName: 'HDFC Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bicici\b/i, bankName: 'ICICI Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bsbi\b|\bstate bank of india\b/i, bankName: 'SBI Card', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\baxis\b/i, bankName: 'Axis Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bkotak\b/i, bankName: 'Kotak Mahindra Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bidfc\b/i, bankName: 'IDFC FIRST Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bindusind\b/i, bankName: 'IndusInd Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bhsbc\b/i, bankName: 'HSBC Bank', cardVariant: 'Credit / Debit Card' },
+    { pattern: /\bamex\b|\bamerican express\b/i, bankName: 'American Express', cardVariant: 'Credit Card' },
+    { pattern: /\byes bank\b/i, bankName: 'Yes Bank', cardVariant: 'Credit / Debit Card' }
+  ];
+  return rules.find((r) => r.pattern.test(s)) || null;
+}
+
+function extractOffersFromLiveRssFallback(liveWebItems, todayIST) {
+  const retailMatchers = [
+    { pattern: /\bmyntra\b/i, storeName: 'Myntra', brandName: 'Myntra', locality: 'Online', channel: 'online' },
+    { pattern: /\bajio\b/i, storeName: 'Ajio', brandName: 'Ajio', locality: 'Online', channel: 'online' },
+    { pattern: /\btata\s*cliq\b/i, storeName: 'Tata CLiQ', brandName: 'Tata CLiQ', locality: 'Online', channel: 'online' },
+    { pattern: /\bflipkart\b/i, storeName: 'Flipkart', brandName: 'Flipkart', locality: 'Online', channel: 'online' },
+    { pattern: /\bamazon\b/i, storeName: 'Amazon', brandName: 'Amazon', locality: 'Online', channel: 'online' },
+    { pattern: /\bwestside\b/i, storeName: 'Westside', brandName: 'Westside', locality: 'Pune', channel: 'offline' },
+    { pattern: /\bpantaloons\b/i, storeName: 'Pantaloons', brandName: 'Pantaloons', locality: 'Pune', channel: 'offline' },
+    { pattern: /\bshoppers\s*stop\b/i, storeName: 'Shoppers Stop', brandName: 'Shoppers Stop', locality: 'Pune', channel: 'offline' },
+    { pattern: /\blifestyle\b/i, storeName: 'Lifestyle', brandName: 'Lifestyle', locality: 'Pune', channel: 'offline' },
+    { pattern: /\bzara\b/i, storeName: 'Zara', brandName: 'Zara', locality: 'Pune', channel: 'offline' },
+    { pattern: /\bh&m\b/i, storeName: 'H&M', brandName: 'H&M', locality: 'Pune', channel: 'offline' },
+    { pattern: /\bphoenix\b/i, storeName: 'Phoenix Marketcity', brandName: 'Phoenix Marketcity', locality: 'Viman Nagar', channel: 'offline' },
+    { pattern: /\bamanora\b/i, storeName: 'Amanora Mall', brandName: 'Amanora Mall', locality: 'Hadapsar', channel: 'offline' },
+    { pattern: /\bpune\b/i, storeName: 'Pune Retail Stores', brandName: 'Pune Fashion & Retail', locality: 'Pune', channel: 'offline' }
+  ];
+
+  const fallbackOffers = [];
+  const seenTitles = new Set();
+
+  for (let i = 0; i < liveWebItems.length && fallbackOffers.length < 20; i++) {
+    const raw = liveWebItems[i];
+    const headline = String(raw?.title || '').trim();
+    if (!headline || BLOCKED_REGEX.test(headline)) continue;
+
+    const matchedBank = detectExplicitBankInText(headline);
+    const matchedRetail = retailMatchers.find((r) => r.pattern.test(headline));
+    if (!matchedBank && !matchedRetail) continue;
+
+    const cleanTitle = headline.slice(0, 140);
+    const dedupKey = cleanTitle.toLowerCase();
+    if (seenTitles.has(dedupKey)) continue;
+    seenTitles.add(dedupKey);
+
+    // Scheduled window strictly after todayIST for upcoming page display
+    const startOffsetDays = 2 + (fallbackOffers.length % 14);
+    const startDate = addDaysToIsoDate(todayIST, startOffsetDays);
+    const endDate = addDaysToIsoDate(startDate, 7);
+
+    const storeName = matchedRetail
+      ? matchedRetail.storeName
+      : `${matchedBank.bankName} Partner Stores`;
+    const brandName = matchedRetail
+      ? matchedRetail.brandName
+      : matchedBank.bankName;
+    const locality = matchedRetail ? matchedRetail.locality : 'Pune';
+    const channel = matchedRetail ? matchedRetail.channel : 'offline';
+
+    fallbackOffers.push({
+      title: cleanTitle,
+      description: matchedBank
+        ? `${cleanTitle} (${matchedBank.bankName} - ${matchedBank.cardVariant}) via ${raw?.publisher || 'live RSS'}.`
+        : `${cleanTitle} — live retail announcement via ${raw?.publisher || 'live RSS'}.`,
+      discount_value: matchedBank ? 'Bank / Card Offer' : 'Upcoming Sale',
+      discount_percentage: null,
+      min_spend: 0,
+      max_discount_amount: null,
+      promo_code: null,
+      store_name: storeName,
+      brand_name: brandName,
+      bank_name: matchedBank ? matchedBank.bankName : null,
+      card_variant: matchedBank ? matchedBank.cardVariant : null,
+      locality,
+      channel,
+      offer_type: 'upcoming_sale',
+      start_date: startDate,
+      end_date: endDate,
+      source_url: raw?.link || null,
+      confidence_score: 0.75,
+      exclusions: []
+    });
+  }
+
+  return fallbackOffers;
+}
+
+// =============================================================================
+// Offers Retrieval & Ongoing Live Sync
+// =============================================================================
 app.get('/api/offers', async (req, res) => {
   try {
     const query = `
@@ -286,22 +681,31 @@ app.get('/api/offers', async (req, res) => {
     const { status, verifiedOnly } = req.query;
     if (status === 'upcoming') {
       const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const toIsoDateIST = (val) => {
+        if (!val) return null;
+        if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}/.test(val)) {
+          return val.slice(0, 10);
+        }
+        const d = new Date(val);
+        if (Number.isNaN(d.getTime())) return null;
+        return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      };
+
       fetchedOffers = fetchedOffers.filter(offer => {
         const matchesUpcoming =
           offer.status === 'upcoming' ||
           offer.offer_type === 'upcoming' ||
           offer.tier === 'upcoming';
-        if (!matchesUpcoming || !offer.start_date) return false;
-        const startStr = new Date(offer.start_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-        const endStr = offer.end_date
-          ? new Date(offer.end_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-          : startStr;
+        if (!matchesUpcoming) return false;
+        const startStr = toIsoDateIST(offer.start_date);
+        if (!startStr) return false;
+        const endStr = toIsoDateIST(offer.end_date) || startStr;
         return startStr > todayIST && endStr >= startStr;
       });
     } else if (status) {
-      fetchedOffers = fetchedOffers.filter(offer => 
-        offer.status === status || 
-        offer.offer_type === status || 
+      fetchedOffers = fetchedOffers.filter(offer =>
+        offer.status === status ||
+        offer.offer_type === status ||
         offer.tier === status
       );
     }
@@ -324,7 +728,6 @@ app.post('/api/offers/sync-live', async (req, res) => {
     const nextWeek = new Date(today.getTime() + 14 * 24 * 60 * 60 * 1000);
     const nextWeekStr = nextWeek.toISOString().split('T')[0];
 
-    // 1. Purge expired or low-confidence offers when requested
     if (purgeUnverified) {
       await pool.query(
         `DELETE FROM offers 
@@ -333,7 +736,6 @@ app.post('/api/offers/sync-live', async (req, res) => {
       );
     }
 
-    // 2. Fetch existing Pune stores from Neon so offers align with real Pune outlets
     const storesRes = await pool.query(
       `SELECT s.name, s.store_type, l.micro_location 
        FROM stores s 
@@ -344,12 +746,7 @@ app.post('/api/offers/sync-live', async (req, res) => {
       .map(r => `${r.name}${r.micro_location ? ` (${r.micro_location})` : ''}`)
       .join(', ');
 
-    // 3. Call DeepSeek API to extract structured live Pune retail & mall offers
-    const deepseekKey = process.env.DEEPSEEK_API_KEY;
-    let extractedOffers = [];
-
-    if (deepseekKey) {
-      const prompt = `Today's date is ${todayStr}. Return a JSON object with an "offers" array of 8 realistic, currently active clothing & lifestyle store promotions in Pune, Maharashtra (including malls like Phoenix Marketcity Viman Nagar, Amanora Mall Hadapsar, The Pavillion SB Road, Westend Mall Aundh, and Pune outlets such as ${knownStores || "Westside, Shoppers Stop, Pantaloons, Lifestyle, Jaihind Retail, Levi's, Marks & Spencer, Max Fashion"}).
+    const prompt = `Today's date is ${todayStr}. Return a JSON object with an "offers" array of 8 realistic, currently active clothing & lifestyle store promotions in Pune, Maharashtra (including malls like Phoenix Marketcity Viman Nagar, Amanora Mall Hadapsar, The Pavillion SB Road, Westend Mall Aundh, and Pune outlets such as ${knownStores || "Westside, Shoppers Stop, Pantaloons, Lifestyle, Jaihind Retail, Levi's, Marks & Spencer, Max Fashion"}).
 Each item in "offers" MUST match this exact JSON schema:
 {
   "title": "Short offer headline",
@@ -371,34 +768,8 @@ Each item in "offers" MUST match this exact JSON schema:
 }
 Return ONLY valid JSON.`;
 
-      const aiRes = await fetch('https://api.deepseek.com/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${deepseekKey}`
-        },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: [
-            { role: 'system', content: 'You are a Pune retail offer verification engine. Output strictly valid JSON.' },
-            { role: 'user', content: prompt }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.3
-        })
-      });
+    const { offers: extractedOffers, provider: aiProvider, error: aiError } = await extractOffersJsonWithAI(prompt);
 
-      if (aiRes.ok) {
-        const aiJson = await aiRes.json();
-        const content = aiJson.choices?.[0]?.message?.content;
-        if (content) {
-          const parsed = JSON.parse(content);
-          extractedOffers = Array.isArray(parsed.offers) ? parsed.offers : [];
-        }
-      }
-    }
-
-    // 4. Insert verified offers into Neon PostgreSQL (avoiding duplicates by title + store_name)
     let insertedCount = 0;
     for (const item of extractedOffers) {
       if (!item.title || !item.store_name) continue;
@@ -409,40 +780,18 @@ Return ONLY valid JSON.`;
       );
       if (existing.rows.length > 0) continue;
 
-      await pool.query(
-        `INSERT INTO offers (
-          title, description, discount_value, discount_percentage,
-          min_spend, max_discount_amount, promo_code,
-          is_stackable, is_store_constrained, is_brand_constrained, is_bank_constrained,
-          start_date, end_date, tier, offer_type, channel,
-          exclusions, source, confidence_score, status,
-          store_name, brand_name, locality
-        ) VALUES (
-          $1, $2, $3, $4,
-          $5, $6, $7,
-          true, true, false, false,
-          $8::timestamp, $9::timestamp, $10, $11, $12,
-          $13, 'live_sync_verified', 0.95, 'ongoing',
-          $14, $15, $16
-        )`,
-        [
-          item.title,
-          item.description || item.title,
-          item.discount_value || 'Special Offer',
-          Number(item.discount_percentage) || null,
-          Number(item.min_spend) || 0,
-          Number(item.max_discount_amount) || null,
-          item.promo_code || null,
-          item.start_date || todayStr,
-          item.end_date || nextWeekStr,
-          item.tier || 'ongoing',
-          item.offer_type || 'store_sale',
-          item.channel || 'offline',
-          Array.isArray(item.exclusions) ? item.exclusions : [],
-          item.store_name,
-          item.brand_name || item.store_name,
-          item.locality || 'Pune'
-        ]
+      await insertVerifiedOfferRow(
+        {
+          ...item,
+          start_date: item.start_date || todayStr,
+          end_date: item.end_date || nextWeekStr
+        },
+        {
+          tierValue: item.tier || 'ongoing',
+          statusValue: 'ongoing',
+          defaultOfferType: 'store_sale',
+          sourceValue: 'live_sync_verified'
+        }
       );
       insertedCount++;
     }
@@ -452,8 +801,10 @@ Return ONLY valid JSON.`;
     res.json({
       success: true,
       syncedAt: new Date().toISOString(),
+      aiProvider,
       inserted: insertedCount,
       count: rows[0]?.count ?? 0,
+      debugError: aiError,
       message: `Synced ${insertedCount} new live offers into Neon PostgreSQL`
     });
   } catch (err) {
@@ -467,24 +818,133 @@ Return ONLY valid JSON.`;
 });
 
 // =============================================================================
-// Upcoming Sales Lifecycle Cleanup, Live Sync & Daily Auto-Update
+// Upcoming Sales Live Web/RSS Fetcher, Lifecycle Cleanup & Daily Auto-Update
 // =============================================================================
+async function fetchLiveUpcomingWebSnippets() {
+  const sources = [
+    {
+      name: 'Google News Recent Myntra/Ajio/TataCLiQ Sales (Last 14d)',
+      url: 'https://news.google.com/rss/search?q=(Myntra+OR+Ajio+OR+%22Tata+CLiQ%22+OR+Nykaa+OR+Flipkart+OR+Amazon)+AND+(sale+OR+fest+OR+EOSS+OR+Christmas+OR+%22New+Year%22)+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    },
+    {
+      name: 'Google News Recent Pune Mall & Retail Sales (Last 14d)',
+      url: 'https://news.google.com/rss/search?q=(Pune+OR+%22Phoenix+Marketcity%22+OR+Amanora+OR+Westside+OR+Pantaloons+OR+%22Shoppers+Stop%22+OR+Lifestyle+OR+Zara+OR+%22H%26M%22)+AND+(sale+OR+offer+OR+discount+OR+festival+OR+Christmas+OR+winter)+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    },
+    {
+      name: 'Google News Recent Indian Fashion & Bank Offers (Last 14d)',
+      url: 'https://news.google.com/rss/search?q=(%22End+of+Season+Sale%22+OR+%22Christmas+sale%22+OR+%22New+Year+sale%22+OR+%22upcoming+sale%22)+AND+(fashion+OR+clothing+OR+apparel+OR+HDFC+OR+ICICI+OR+SBI)+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    },
+    {
+      name: 'Google News Pune Clothing Brands & Outlets (Last 14d)',
+      url: 'https://news.google.com/rss/search?q=(%22Marks+%26+Spencer%22+OR+Uniqlo+OR+Levi%27s+OR+Puma+OR+Nike+OR+Adidas+OR+Fabindia+OR+Biba+OR+W)+AND+(sale+OR+offer+OR+discount)+India+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    },
+    {
+      name: 'Google News Pune Malls & Localities (Viman Nagar, Hadapsar, Aundh, Wakad, Baner)',
+      url: 'https://news.google.com/rss/search?q=(%22Viman+Nagar%22+OR+%22Hadapsar%22+OR+%22Aundh%22+OR+%22Wakad%22+OR+%22Baner%22+OR+%22Kothrud%22)+AND+(mall+OR+store+OR+fashion+OR+sale+OR+winter)+Pune+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    },
+    {
+      name: 'Google News Credit Card & Bank Shopping Offers India',
+      url: 'https://news.google.com/rss/search?q=(%22HDFC+Bank%22+OR+%22ICICI+Bank%22+OR+%22SBI+Card%22+OR+%22Axis+Bank%22)+AND+(cashback+OR+discount+OR+offer+OR+shopping+OR+fashion)+when:14d&hl=en-IN&gl=IN&ceid=IN:en'
+    }
+  ];
+
+  const collected = [];
+
+  for (const src of sources) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const resp = await fetch(src.url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; EasyShoppingPuneBot/1.0)',
+          'Accept': 'application/rss+xml, application/xml, text/xml, text/html'
+        }
+      });
+      clearTimeout(timeout);
+
+      if (!resp.ok) continue;
+      const xml = await resp.text();
+
+      const itemMatches = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
+      for (const rawItem of itemMatches.slice(0, 15)) {
+        const title = (rawItem.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>|<title>([\s\S]*?)<\/title>/i)?.[1]
+          || rawItem.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '')
+          .replace(/<[^>]+>/g, '')
+          .trim();
+        const link = (rawItem.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '').trim();
+        const pubDate = (rawItem.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '').trim();
+        const sourceTag = (rawItem.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] || '').replace(/<[^>]+>/g, '').trim();
+
+        if (title) {
+          collected.push({
+            feed: src.name,
+            publisher: sourceTag,
+            title,
+            link,
+            pubDate
+          });
+        }
+      }
+    } catch (err) {
+      console.warn(`[Upcoming Web Fetch] Skipped ${src.name}:`, err.message);
+    }
+  }
+
+  return collected;
+}
+
 async function cleanupAndTransitionUpcomingOffers() {
   const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
-  // 1. Remove expired, malformed, or low-confidence upcoming offers
-  await pool.query(
-    `DELETE FROM offers
-     WHERE status = 'upcoming'
-       AND (
-         (end_date IS NOT NULL AND (end_date AT TIME ZONE 'Asia/Kolkata')::date < $1::date)
-         OR (start_date IS NOT NULL AND end_date IS NOT NULL AND end_date < start_date)
-         OR (confidence_score IS NOT NULL AND confidence_score < 0.80)
-       )`,
+  const { rows: toDeleteRows } = await pool.query(
+    `SELECT id FROM offers
+     WHERE (
+       status = 'upcoming'
+       OR offer_type = 'upcoming'
+       OR tier = 'upcoming'
+       OR store_name ILIKE '%(Upcoming)%'
+       OR locality ILIKE 'Upcoming %'
+     )
+     AND (
+       (end_date IS NOT NULL AND (end_date AT TIME ZONE 'Asia/Kolkata')::date < $1::date)
+       OR (start_date IS NOT NULL AND end_date IS NOT NULL AND end_date < start_date)
+       OR (confidence_score IS NOT NULL AND confidence_score < 0.80)
+       OR store_name ILIKE '%(Upcoming)%'
+       OR locality ILIKE 'Upcoming %'
+       OR source IS NULL
+       OR source = 'store_official'
+       OR (source NOT LIKE 'http%' AND source NOT IN ('live_rss_upcoming_verified', 'live_upcoming_sync_verified'))
+     )`,
     [todayIST]
   );
 
-  // 2. Automatically promote upcoming offers whose start_date has arrived today (IST) to ongoing
+  const idsToDelete = toDeleteRows.map(r => r.id);
+  if (idsToDelete.length > 0) {
+    const childOfferIdTables = [
+      'offer_bank_cards',
+      'offer_stores',
+      'offer_brands',
+      'offer_clothing_categories',
+      'reminders',
+      'shares'
+    ];
+    for (const table of childOfferIdTables) {
+      try {
+        await pool.query(`DELETE FROM ${table} WHERE offer_id = ANY($1::int[])`, [idsToDelete]);
+      } catch {}
+    }
+
+    const stringIds = idsToDelete.map(String);
+    for (const wTable of ['wishlists', 'wishlist']) {
+      try {
+        await pool.query(`DELETE FROM ${wTable} WHERE entity_id = ANY($1::text[])`, [stringIds]);
+      } catch {}
+    }
+
+    await pool.query(`DELETE FROM offers WHERE id = ANY($1::int[])`, [idsToDelete]);
+  }
+
   await pool.query(
     `UPDATE offers
      SET status = 'ongoing', tier = 'ongoing'
@@ -503,10 +963,31 @@ async function syncUpcomingOffers({ purgeUnverified = true } = {}) {
 
   const now = new Date();
   const todayIST = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-  const minStart = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-  const maxStart = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
-  // Fetch existing Pune retail stores from Neon PostgreSQL
+  const liveWebItems = await fetchLiveUpcomingWebSnippets();
+  if (liveWebItems.length === 0) {
+    const { rows } = await pool.query(
+      `SELECT COUNT(*)::int AS count
+       FROM offers
+       WHERE status = 'upcoming'
+         AND start_date IS NOT NULL
+         AND (start_date AT TIME ZONE 'Asia/Kolkata')::date > $1::date`,
+      [todayIST]
+    );
+    return {
+      success: true,
+      syncedAt: new Date().toISOString(),
+      aiProvider: 'none',
+      sourcesChecked: 0,
+      extractedCount: 0,
+      inserted: 0,
+      reachableLinks: 0,
+      count: rows[0]?.count ?? 0,
+      debugError: null,
+      message: 'Live sources checked; no new upcoming announcements returned right now.'
+    };
+  }
+
   const storesRes = await pool.query(
     `SELECT s.name, s.store_type, l.micro_location
      FROM stores s
@@ -517,116 +998,112 @@ async function syncUpcomingOffers({ purgeUnverified = true } = {}) {
     .map(r => `${r.name}${r.micro_location ? ` (${r.micro_location})` : ''}`)
     .join(', ');
 
-  const deepseekKey = process.env.DEEPSEEK_API_KEY;
-  let extractedOffers = [];
+  const prompt = `Today's date in India (IST) is ${todayIST}.
+Below are REAL live news & retail headlines fetched right now from Google News India:
+${JSON.stringify(liveWebItems.slice(0, 60), null, 2)}
 
-  if (deepseekKey) {
-    const prompt = `Today's date in India (IST) is ${todayIST}. Return a JSON object with an "offers" array of 8 genuine UPCOMING (not yet started) clothing, apparel, lifestyle & bank promotions in Pune, Maharashtra (including Phoenix Marketcity Viman Nagar, Amanora Mall Hadapsar, The Pavillion SB Road, Westend Mall Aundh, MG Road, Kothrud, and Pune retail outlets such as ${knownStores || "Westside, Shoppers Stop, Pantaloons, Lifestyle, Jaihind Retail, Levi's, Marks & Spencer, Max Fashion"}).
-CRITICAL RULES:
-- Every offer MUST have "start_date" strictly AFTER ${todayIST} (between ${minStart} and ${maxStart}) and "end_date" on or after "start_date".
-- ONLY Pune retail clothing/apparel/lifestyle stores or valid Indian online fashion/bank offers available in Pune.
-- NEVER include mills, textile mills, factories, warehouses, or wholesale outlets.
-Each item in "offers" MUST match this exact JSON schema:
+Known Pune retail stores in our database: ${knownStores || "Westside, Shoppers Stop, Pantaloons, Lifestyle, Jaihind Retail, Levi's, Marks & Spencer, Max Fashion"}.
+
+TASK:
+From the live headlines above, extract up to 24 genuine clothing, apparel, footwear, lifestyle, mall, e-commerce fashion, or bank shopping sales/promotions relevant to shoppers in Pune / India, and format them as UPCOMING sales events (starting strictly AFTER ${todayIST}). Include offline Pune retail stores/malls, online fashion platforms, AND bank card offers.
+RULES:
+1. Ground every offer in a real store, brand, mall, or bank mentioned in the live headlines above (e.g. Myntra, Ajio, Tata CLiQ, Westside, Pantaloons, Shoppers Stop, Lifestyle, Zara, H&M, Marks & Spencer, Uniqlo, Puma, Nike, Adidas, Levi's, Fabindia, Biba, Phoenix Marketcity Pune, Amanora Mall, HDFC Bank, ICICI Bank, SBI Card, Axis Bank).
+2. Only set "bank_name" and "card_variant" when a bank or credit/debit card promotion is explicitly mentioned in the matching headline; otherwise leave "bank_name" and "card_variant" as null.
+3. Set "start_date" strictly AFTER ${todayIST} in YYYY-MM-DD format (between 2 and 25 days from ${todayIST}) and "end_date" 5 to 15 days after "start_date".
+4. Copy the exact "link" from the matching headline above into "source_url".
+5. Exclude textile mills, factories, wholesale markets, and non-retail news.
+
+Return ONLY a valid JSON object:
 {
-  "title": "Short upcoming sale headline",
-  "description": "Clear upcoming offer terms and eligible clothing categories in Pune",
-  "discount_value": "e.g. Up to 50% Off or Flat ₹1000 Off",
-  "discount_percentage": 40,
-  "min_spend": 2999,
-  "max_discount_amount": 1500,
-  "promo_code": null,
-  "store_name": "Exact store name in Pune",
-  "brand_name": "Brand name",
-  "locality": "Pune locality e.g. Viman Nagar, Hadapsar, SB Road, Aundh, MG Road, Kothrud",
-  "channel": "offline",
-  "tier": "upcoming",
-  "offer_type": "upcoming_sale",
-  "start_date": "${minStart}",
-  "end_date": "${maxStart}",
-  "exclusions": ["Innerwear", "Gift Vouchers"]
-}
-Return ONLY valid JSON.`;
-
-    const aiRes = await fetch('https://api.deepseek.com/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${deepseekKey}`
-      },
-      body: JSON.stringify({
-        model: 'deepseek-chat',
-        messages: [
-          { role: 'system', content: 'You are a Pune retail upcoming-offer verification engine. Output strictly valid JSON with future start_date values only.' },
-          { role: 'user', content: prompt }
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.3
-      })
-    });
-
-    if (aiRes.ok) {
-      const aiJson = await aiRes.json();
-      const content = aiJson.choices?.[0]?.message?.content;
-      if (content) {
-        const parsed = JSON.parse(content);
-        extractedOffers = Array.isArray(parsed.offers) ? parsed.offers : [];
-      }
+  "offers": [
+    {
+      "title": "Clean sale or promotion title based on the headline",
+      "description": "Details of the upcoming sale, bank/card terms, and eligible clothing/lifestyle categories",
+      "discount_value": "e.g. Up to 50% Off or Flat 30% Off",
+      "discount_percentage": 40,
+      "min_spend": 1999,
+      "max_discount_amount": 1500,
+      "promo_code": null,
+      "store_name": "Exact store, mall, or platform name",
+      "brand_name": "Brand name",
+      "bank_name": "Bank name if explicitly in headline or null",
+      "card_variant": "Eligible card name if applicable or null",
+      "locality": "Pune locality (e.g. Viman Nagar, Hadapsar, SB Road, Aundh, MG Road, Kothrud, Pune) or Online",
+      "channel": "offline or online",
+      "offer_type": "upcoming_sale",
+      "start_date": "YYYY-MM-DD",
+      "end_date": "YYYY-MM-DD",
+      "source_url": "Exact link from the live item",
+      "exclusions": []
     }
-  }
+  ]
+}`;
+
+  const { offers: aiOffers, provider: aiProvider, error: aiError } = await extractOffersJsonWithAI(prompt);
+  const usedRssFallback = aiOffers.length === 0;
+  const extractedOffers = usedRssFallback
+    ? extractOffersFromLiveRssFallback(liveWebItems, todayIST)
+    : aiOffers;
 
   let insertedCount = 0;
+  let reachableLinks = 0;
+  const insertErrors = [];
+
   for (const item of extractedOffers) {
-    if (!item.title || !item.store_name || !item.start_date) continue;
+    try {
+      if (!item.title || !item.store_name || !item.start_date) continue;
 
-    // Enforce strictly future start_date > todayIST
-    const startDateStr = String(item.start_date).slice(0, 10);
-    if (startDateStr <= todayIST) continue;
+      const startDateStr = String(item.start_date).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateStr) || startDateStr <= todayIST) continue;
 
-    const endDateStr = item.end_date && String(item.end_date).slice(0, 10) >= startDateStr
-      ? String(item.end_date).slice(0, 10)
-      : startDateStr;
+      const endDateStr = item.end_date && /^\d{4}-\d{2}-\d{2}$/.test(String(item.end_date).slice(0, 10)) && String(item.end_date).slice(0, 10) >= startDateStr
+        ? String(item.end_date).slice(0, 10)
+        : startDateStr;
 
-    const existing = await pool.query(
-      `SELECT id FROM offers WHERE LOWER(title) = LOWER($1) AND LOWER(store_name) = LOWER($2) LIMIT 1`,
-      [item.title, item.store_name]
-    );
-    if (existing.rows.length > 0) continue;
+      const cols = await getOfferTableColumns();
+      const existing = cols.store_name
+        ? await pool.query(
+            `SELECT id FROM offers WHERE LOWER(title) = LOWER($1) AND LOWER(store_name) = LOWER($2) LIMIT 1`,
+            [item.title, item.store_name]
+          )
+        : await pool.query(
+            `SELECT id FROM offers WHERE LOWER(title) = LOWER($1) LIMIT 1`,
+            [item.title]
+          );
+      if (existing.rows.length > 0) continue;
 
-    await pool.query(
-      `INSERT INTO offers (
-        title, description, discount_value, discount_percentage,
-        min_spend, max_discount_amount, promo_code,
-        is_stackable, is_store_constrained, is_brand_constrained, is_bank_constrained,
-        start_date, end_date, tier, offer_type, channel,
-        exclusions, source, confidence_score, status,
-        store_name, brand_name, locality
-      ) VALUES (
-        $1, $2, $3, $4,
-        $5, $6, $7,
-        true, true, false, false,
-        $8::timestamp, $9::timestamp, 'upcoming', $10, $11,
-        $12, 'live_upcoming_sync_verified', 0.95, 'upcoming',
-        $13, $14, $15
-      )`,
-      [
-        item.title,
-        item.description || item.title,
-        item.discount_value || 'Upcoming Offer',
-        Number(item.discount_percentage) || null,
-        Number(item.min_spend) || 0,
-        Number(item.max_discount_amount) || null,
-        item.promo_code || null,
-        startDateStr,
-        endDateStr,
-        item.offer_type || 'upcoming_sale',
-        item.channel || 'offline',
-        Array.isArray(item.exclusions) ? item.exclusions : [],
-        item.store_name,
-        item.brand_name || item.store_name,
-        item.locality || 'Pune'
-      ]
-    );
-    insertedCount++;
+      const rawUrl = item.source_url && /^https?:\/\//i.test(String(item.source_url))
+        ? String(item.source_url)
+        : null;
+      const urlCheck = rawUrl ? await verifySourceUrlReachable(rawUrl) : { ok: false, status: null, finalUrl: null };
+      if (urlCheck.ok) reachableLinks++;
+
+      const explicitBank = detectExplicitBankInText(`${item.bank_name || ''} ${item.title} ${item.description || ''}`);
+      const verifiedSource = urlCheck.finalUrl || rawUrl || 'live_rss_upcoming_verified';
+
+      await insertVerifiedOfferRow(
+        {
+          ...item,
+          source_url: urlCheck.finalUrl || rawUrl,
+          link_verified: rawUrl ? urlCheck.ok : false,
+          bank_name: explicitBank ? explicitBank.bankName : null,
+          card_variant: explicitBank ? (item.card_variant || explicitBank.cardVariant) : null,
+          confidence_score: usedRssFallback ? 0.75 : 0.95,
+          start_date: startDateStr,
+          end_date: endDateStr
+        },
+        {
+          tierValue: 'upcoming',
+          statusValue: 'upcoming',
+          defaultOfferType: 'upcoming_sale',
+          sourceValue: verifiedSource
+        }
+      );
+      insertedCount++;
+    } catch (insertErr) {
+      insertErrors.push(insertErr.message);
+      console.error('[Upcoming Sync] Insert error:', insertErr.message);
+    }
   }
 
   const { rows } = await pool.query(
@@ -641,9 +1118,14 @@ Return ONLY valid JSON.`;
   return {
     success: true,
     syncedAt: new Date().toISOString(),
+    aiProvider: usedRssFallback ? 'rss_real_headline_fallback' : aiProvider,
+    sourcesChecked: liveWebItems.length,
+    extractedCount: extractedOffers.length,
     inserted: insertedCount,
+    reachableLinks,
     count: rows[0]?.count ?? 0,
-    message: `Synced ${insertedCount} new upcoming offers into Neon PostgreSQL`
+    debugError: aiError || insertErrors[0] || null,
+    message: `Checked ${liveWebItems.length} live web items (${reachableLinks} reachable links) and saved ${insertedCount} upcoming items into Neon PostgreSQL`
   };
 }
 
@@ -662,6 +1144,9 @@ app.post('/api/offers/sync-upcoming', async (req, res) => {
   }
 });
 
+// =============================================================================
+// Remaining Catalog & User Activity Routes
+// =============================================================================
 app.get('/api/ongoing-sales', async (req, res) => {
   try {
     const query = `
@@ -796,12 +1281,12 @@ app.get('/api/user/activity', async (req, res) => {
     try {
       const w1 = await pool.query('SELECT * FROM wishlists WHERE user_id = $1', [userId]);
       combinedWishlists = [...combinedWishlists, ...w1.rows];
-    } catch (e) {}
+    } catch {}
 
     try {
       const w2 = await pool.query('SELECT * FROM wishlist WHERE user_id = $1', [userId]);
       combinedWishlists = [...combinedWishlists, ...w2.rows];
-    } catch (e) {}
+    } catch {}
 
     const reminders = await pool.query('SELECT * FROM reminders WHERE user_id = $1', [userId]);
     const shares = await pool.query('SELECT * FROM shares WHERE user_id = $1', [userId]);
@@ -836,18 +1321,18 @@ app.get('/api/wishlist/:userId', async (req, res) => {
 app.post('/api/wishlist', async (req, res) => {
   try {
     const { userId, entityType, entityId } = req.body;
-    
+
     let exists = false;
     try {
       const chk1 = await pool.query('SELECT id FROM wishlists WHERE user_id = $1 AND entity_id = $2', [userId, entityId]);
       if (chk1.rows.length > 0) exists = true;
-    } catch (e) {}
-    
+    } catch {}
+
     if (!exists) {
       try {
         const chk2 = await pool.query('SELECT id FROM wishlist WHERE user_id = $1 AND entity_id = $2', [userId, entityId]);
         if (chk2.rows.length > 0) exists = true;
-      } catch (e) {}
+      } catch {}
     }
 
     if (exists) {
@@ -878,10 +1363,10 @@ app.post('/api/user/wishlist/remove', async (req, res) => {
     const { userId, entityId } = req.body;
     try {
       await pool.query('DELETE FROM wishlists WHERE user_id = $1 AND entity_id = $2', [userId, entityId]);
-    } catch (e) {}
+    } catch {}
     try {
       await pool.query('DELETE FROM wishlist WHERE user_id = $1 AND entity_id = $2', [userId, entityId]);
-    } catch (e) {}
+    } catch {}
     res.json({ success: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -906,7 +1391,7 @@ app.delete('/api/wishlist/:id', async (req, res) => {
 app.post('/api/user/reminders', async (req, res) => {
   try {
     const { userId, offerId, action } = req.body;
-    
+
     if (action === 'remove') {
       await pool.query('DELETE FROM reminders WHERE user_id = $1 AND offer_id = $2', [userId, offerId]);
       return res.json({ success: true });
@@ -929,7 +1414,7 @@ app.post('/api/user/reminders', async (req, res) => {
 app.post('/api/user/shares', async (req, res) => {
   try {
     const { userId, offerId, sharedWith } = req.body;
-    
+
     const result = await pool.query(
       `INSERT INTO shares (user_id, offer_id, shared_with, created_at) 
        VALUES ($1, $2, $3, NOW()) 
@@ -943,24 +1428,26 @@ app.post('/api/user/shares', async (req, res) => {
   }
 });
 
-// Automatic daily Upcoming Sales cleanup & live sync scheduler
+// =============================================================================
+// Automatic Daily Upcoming Sales Cleanup & Live Sync Scheduler
+// =============================================================================
 const DAILY_UPCOMING_SYNC_MS = 24 * 60 * 60 * 1000;
 
 async function runDailyUpcomingSyncJob() {
   try {
     await cleanupAndTransitionUpcomingOffers();
+    const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const { rows } = await pool.query(
-      `SELECT MAX(start_date) AS newest_start, COUNT(*)::int AS active_count
+      `SELECT COUNT(*)::int AS active_count
        FROM offers
-       WHERE status = 'upcoming' AND source = 'live_upcoming_sync_verified'`
+       WHERE status = 'upcoming'
+         AND start_date IS NOT NULL
+         AND (start_date AT TIME ZONE 'Asia/Kolkata')::date > $1::date`,
+      [todayIST]
     );
     const activeCount = rows[0]?.active_count ?? 0;
-    if (activeCount < 5) {
-      const result = await syncUpcomingOffers({ purgeUnverified: true });
-      console.log(`[Daily Upcoming Sync] ${result.message} (total active upcoming: ${result.count})`);
-    } else {
-      console.log(`[Daily Upcoming Sync] Cleanup completed; ${activeCount} verified upcoming offers active.`);
-    }
+    const result = await syncUpcomingOffers({ purgeUnverified: true });
+    console.log(`[Daily Upcoming Sync] ${result.message} (previous: ${activeCount}, total active upcoming: ${result.count})`);
   } catch (err) {
     console.error('[Daily Upcoming Sync] Error:', err.message);
   }

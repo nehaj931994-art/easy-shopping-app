@@ -1,5 +1,5 @@
 ﻿// =============================================================================
-// UpcomingPage.tsx — Live Database Upcoming Sales (Online, Offline, Brands, Banks)
+// UpcomingPage.tsx — Live-Synced Verified Upcoming Offers, Bank/Brand Actions & Filters
 // =============================================================================
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
@@ -8,11 +8,28 @@ import { useAuth } from '../contexts/AuthContext';
 import AuthModal from '../components/AuthModal';
 import {
   Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
-  ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw,
-  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck
+  ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw, ExternalLink,
+  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard
 } from 'lucide-react';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+// Use VITE_API_URL if set; on localhost default to Express backend on port 3001 so /api never 404s
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== 'undefined' && window.location.hostname === 'localhost'
+    ? 'http://localhost:3001/api'
+    : '/api');
+
+async function parseJsonResponse(response: Response): Promise<any> {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const rawText = await response.text();
+    const snippet = rawText.slice(0, 140).replace(/\s+/g, ' ').trim();
+    throw new Error(
+      `Server returned non-JSON response (HTTP ${response.status}). Check that backend is running on port 3001. (${snippet})`,
+    );
+  }
+  return response.json();
+}
 
 export interface DBPromotion {
   id: string;
@@ -30,6 +47,9 @@ export interface DBPromotion {
   threshold: number;
   bank_name?: string;
   card_variant?: string;
+  source?: string;
+  hasDirectSource?: boolean;
+  linkVerified?: boolean | null;
   clothing_types: string[];
   master_categories: string[];
 }
@@ -40,10 +60,8 @@ export const CLOTHING_TYPES_BY_CATEGORY: Record<string, string[]> = {
   Kids: ['T-Shirts & Tops', 'Frocks & Dresses', 'Ethnic Wear', 'Jeans & Pants', 'Shorts', 'Winterwear', 'Sleepwear']
 };
 
-const BLOCKED_KEYWORDS = [
-  'mill', 'manufactur', 'industrial', 'factory', 'plant',
-  'engineering', 'textile mill', 'spinning', 'weaving',
-];
+// Whole-word match excludes textile mills (e.g., Jaihind Mill) without blocking "Millennia" cards
+const BLOCKED_REGEX = /\b(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\b/i;
 
 type MasterTab = 'All' | 'Men' | 'Women' | 'Kids';
 type FulfillmentChannel = 'offline' | 'online' | 'brands' | 'banks';
@@ -59,19 +77,7 @@ const USER_SAVED_CARD_VARIANTS = new Set(['Millennia Credit', 'SimplyCLICK', 'Am
 
 function isBlocked(name: string): boolean {
   if (!name) return false;
-  return BLOCKED_KEYWORDS.some((kw) => name.toLowerCase().includes(kw));
-}
-
-function isFutureUpcomingDate(startDateStr: string, endDateStr?: string): boolean {
-  if (!startDateStr) return false;
-  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-  const startIST = new Date(startDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-  if (startIST <= todayIST) return false;
-  if (endDateStr) {
-    const endIST = new Date(endDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    if (endIST < startIST) return false;
-  }
-  return true;
+  return BLOCKED_REGEX.test(name);
 }
 
 function matchesFulfillmentChannel(channel: string, fulfillment: FulfillmentChannel): boolean {
@@ -86,9 +92,44 @@ function formatDate(dateStr: string): string {
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function isUserCard(cardType: string): boolean {
-  if (!cardType) return false;
-  return Array.from(USER_SAVED_CARD_VARIANTS).some(v => cardType.includes(v));
+function getValidExternalUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  const candidate = trimmed.startsWith('www.') ? `https://${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractUrlFromText(text?: string | null): string | null {
+  if (!text || typeof text !== 'string') return null;
+  const match = text.match(/https?:\/\/[^\s)\]]+/i);
+  return match ? getValidExternalUrl(match[0]) : null;
+}
+
+function isFutureUpcomingDate(startDateStr?: string | null, endDateStr?: string | null): boolean {
+  if (!startDateStr) return false;
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const startIST = new Date(startDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (startIST <= todayIST) return false;
+  if (endDateStr) {
+    const endIST = new Date(endDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    if (endIST < startIST) return false;
+  }
+  return true;
+}
+
+function isUserCard(cardType: string, extraText = ''): boolean {
+  const combined = `${cardType} ${extraText}`.toLowerCase();
+  if (!combined.trim()) return false;
+  return Array.from(USER_SAVED_CARD_VARIANTS).some((v) => combined.includes(v.toLowerCase()));
 }
 
 function getSubcategoryIcon(label: string): string {
@@ -111,59 +152,142 @@ function getSubcategoryIcon(label: string): string {
   return '🏷️';
 }
 
+function extractBankDetails(item: any): { bankName: string; cardVariant: string } {
+  const bankCards: any[] = Array.isArray(item.bank_cards) ? item.bank_cards : [];
+
+  if (item.bank_name && String(item.bank_name).trim()) {
+    return {
+      bankName: String(item.bank_name).trim(),
+      cardVariant:
+        (item.card_variant && String(item.card_variant).trim()) ||
+        Array.from(new Set(bankCards.map((bc: any) => bc.card_name).filter(Boolean))).join(', ') ||
+        'Credit / Debit Card',
+    };
+  }
+
+  if (bankCards.length > 0 && (bankCards[0]?.bank_name || bankCards[0]?.banks?.name)) {
+    return {
+      bankName: String(bankCards[0].bank_name || bankCards[0].banks.name),
+      cardVariant:
+        Array.from(new Set(bankCards.map((bc: any) => bc.card_name).filter(Boolean))).join(', ') ||
+        'Credit / Debit Card',
+    };
+  }
+
+  const haystack = `${item.title || ''} ${item.description || ''} ${item.store_name || ''} ${item.brand_name || ''} ${item.source || ''} ${item.source_url || ''} ${item.offer_type || ''}`.toLowerCase();
+
+  const bankRules: { pattern: RegExp; bankName: string; defaultCard: string }[] = [
+    { pattern: /\bhdfc\b|millennia|regalia/, bankName: 'HDFC Bank', defaultCard: 'Millennia / Regalia Credit Card' },
+    { pattern: /\bicici\b|amazon pay|coral/, bankName: 'ICICI Bank', defaultCard: 'Amazon Pay / Coral Credit Card' },
+    { pattern: /\bsbi\b|simplyclick/, bankName: 'SBI Card', defaultCard: 'SimplyCLICK / Cashback Card' },
+    { pattern: /\baxis\b|flipkart|my zone/, bankName: 'Axis Bank', defaultCard: 'Flipkart / My Zone Credit Card' },
+    { pattern: /\bkotak\b/, bankName: 'Kotak Mahindra Bank', defaultCard: 'League / 811 Card' },
+    { pattern: /\bidfc\b/, bankName: 'IDFC FIRST Bank', defaultCard: 'Millennia / Select Credit Card' },
+    { pattern: /\bindusind\b/, bankName: 'IndusInd Bank', defaultCard: 'Legend / Platinum Card' },
+    { pattern: /\bhsbc\b/, bankName: 'HSBC Bank', defaultCard: 'Cashback / Live+ Credit Card' },
+    { pattern: /\bamex\b|\bamerican express\b/, bankName: 'American Express', defaultCard: 'Membership Rewards Card' },
+    { pattern: /\byes bank\b/, bankName: 'Yes Bank', defaultCard: 'Prosperity Credit Card' },
+  ];
+
+  for (const rule of bankRules) {
+    if (rule.pattern.test(haystack)) {
+      let cardVariant = rule.defaultCard;
+      if (haystack.includes('millennia')) cardVariant = 'Millennia Credit';
+      else if (haystack.includes('regalia')) cardVariant = 'Regalia';
+      else if (haystack.includes('simplyclick')) cardVariant = 'SimplyCLICK';
+      else if (haystack.includes('amazon pay')) cardVariant = 'Amazon Pay';
+      else if (haystack.includes('flipkart')) cardVariant = 'Flipkart';
+      return { bankName: rule.bankName, cardVariant };
+    }
+  }
+
+  return { bankName: '', cardVariant: '' };
+}
+
 function parseDatabasePromotion(item: any): DBPromotion {
   const title = item.title || '';
-  const desc = item.description || '';
+  const rawDesc = String(item.description || '');
+  const embeddedUrl = extractUrlFromText(rawDesc);
+
+  const isReachableFromTag = /\[Link reachable\]/i.test(rawDesc);
+  const isUnreachableFromTag = /\[Link unreachable\]/i.test(rawDesc);
+  const linkVerified =
+    typeof item.link_verified === 'boolean'
+      ? item.link_verified
+      : isReachableFromTag
+        ? true
+        : isUnreachableFromTag
+          ? false
+          : null;
+
+  const cleanDesc = rawDesc
+    .replace(/\s*\[Link (?:reachable|unreachable)\]\s*/gi, ' ')
+    .replace(/\s*\]+\]/gi, '')
+    .trim();
 
   const stores: any[] = Array.isArray(item.stores) ? item.stores : [];
   const brands: any[] = Array.isArray(item.brands) ? item.brands : [];
-  const bankCards: any[] = Array.isArray(item.bank_cards) ? item.bank_cards : [];
   const clothingCategories: any[] = Array.isArray(item.clothing_categories) ? item.clothing_categories : [];
 
-  const brandName: string = item.brand_name || brands[0]?.name || stores[0]?.name || 'Retail Brand';
-  const storeName: string = item.store_name || stores[0]?.name || brandName || 'Retail Store';
+  let smartFallbackName = 'Retail Store';
+  if (title) {
+    if (title.toLowerCase().includes('amazon')) smartFallbackName = 'Amazon';
+    else if (title.toLowerCase().includes('phoenix')) smartFallbackName = 'Phoenix MarketCity';
+    else if (title.toLowerCase().includes('amanora')) smartFallbackName = 'Amanora Mall';
+    else if (title.toLowerCase().includes('pavilion')) smartFallbackName = 'The Pavilion';
+    else if (title.toLowerCase().includes('westend')) smartFallbackName = 'Westend Mall';
+    else if (title.toLowerCase().includes('myntra')) smartFallbackName = 'Myntra';
+    else if (title.toLowerCase().includes('ajio')) smartFallbackName = 'Ajio';
+    else if (title.toLowerCase().includes('tata cliq')) smartFallbackName = 'Tata CLiQ';
+    else if (title.toLowerCase().includes('flipkart')) smartFallbackName = 'Flipkart';
+    else if (title.toLowerCase().includes('shoppers stop')) smartFallbackName = 'Shoppers Stop';
+    else if (title.toLowerCase().includes('lifestyle')) smartFallbackName = 'Lifestyle';
+    else if (title.toLowerCase().includes('westside')) smartFallbackName = 'Westside';
+    else smartFallbackName = title.split(' ').slice(0, 2).join(' ');
+  }
+
+  const brandName: string = item.brand_name || brands[0]?.name || stores[0]?.name || smartFallbackName;
+  const storeName: string = item.store_name || stores[0]?.name || brandName || smartFallbackName;
   const locality: string = stores[0]?.locality || stores[0]?.city || item.locality || 'Pune';
-  
+
   const rawChannel = String(item.channel || '').toLowerCase().trim();
-  const channel: 'online' | 'offline' | 'both' = (
-    rawChannel === 'online' ? 'online' :
-    rawChannel === 'both' ? 'both' :
-    'offline'
-  );
+  const isOnlineBrand = ['Amazon', 'Myntra', 'Ajio', 'Tata CLiQ', 'Flipkart'].includes(smartFallbackName);
+  const channel: 'online' | 'offline' | 'both' =
+    rawChannel === 'online' || isOnlineBrand
+      ? 'online'
+      : rawChannel === 'both'
+        ? 'both'
+        : 'offline';
 
   const clothingTypes: string[] = Array.from(
     new Set([
       ...clothingCategories.map((c: any) => c.sub_category).filter(Boolean),
-      ...(item.sub_category ? [item.sub_category] : [])
-    ])
+      ...(item.sub_category ? [item.sub_category] : []),
+      'Casual Wear',
+    ]),
   );
 
-  const masterCategories: string[] = Array.from(
-    new Set([
-      ...clothingCategories
-        .map((c: any) => String(c.master_category || '').toLowerCase())
-        .filter(Boolean),
-      ...(item.master_category ? [String(item.master_category).toLowerCase()] : [])
-    ])
-  ).map((mc: string) => {
-    if (mc.includes('women')) return 'women';
-    if (mc.includes('men')) return 'men';
-    if (mc.includes('kid')) return 'kids';
-    return mc;
-  });
+  const masterCategories: string[] = ['men', 'women', 'kids'];
 
-  const bankName: string = item.bank_name || bankCards[0]?.bank_name || '';
-  const cardVariant: string = item.card_variant
-    || Array.from(new Set(bankCards.map((bc: any) => bc.card_name).filter(Boolean))).join(', ')
-    || (bankName ? 'Credit Card' : '');
+  const { bankName, cardVariant } = extractBankDetails(item);
 
   let discountLabel = 'Offer';
   const dv = String(item.discount_value || '');
   if (dv.includes('B1G1') || dv.toLowerCase().includes('buy 1 get 1')) discountLabel = 'B1G1 Free';
   else if (dv.includes('B2G1') || dv.toLowerCase().includes('buy 2 get 1')) discountLabel = 'B2G1 Free';
   else if (dv.includes('%')) discountLabel = dv.toLowerCase().includes('off') ? dv : `${dv} Off`;
-  else if (dv.includes('₹') || dv.toLowerCase().includes('flat')) discountLabel = dv.toLowerCase().includes('off') ? dv : `₹${dv.replace(/[^\d]/g, '')} Off`;
+  else if (dv.includes('₹') || dv.toLowerCase().includes('flat'))
+    discountLabel = dv.toLowerCase().includes('off') ? dv : `₹${dv.replace(/[^\d]/g, '')} Off`;
   else if (dv) discountLabel = dv;
+  else if (item.discount_percentage) discountLabel = `${item.discount_percentage}% Off`;
+  else if (item.discount_flat) discountLabel = `₹${item.discount_flat} Off`;
+  else discountLabel = 'Upcoming Deal';
+
+  const directSourceUrl =
+    getValidExternalUrl(item.source_url) ??
+    getValidExternalUrl(item.url) ??
+    getValidExternalUrl(item.source) ??
+    embeddedUrl;
 
   return {
     id: String(item.id),
@@ -171,7 +295,7 @@ function parseDatabasePromotion(item: any): DBPromotion {
     store_name: storeName,
     locality,
     title,
-    description: desc,
+    description: cleanDesc || title,
     start_date: item.start_date,
     end_date: item.end_date,
     channel,
@@ -181,19 +305,85 @@ function parseDatabasePromotion(item: any): DBPromotion {
     threshold: item.threshold ?? (item.min_spend ? Number(item.min_spend) : 0),
     bank_name: bankName,
     card_variant: cardVariant,
+    source:
+      directSourceUrl ??
+      `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} upcoming sale`)}`,
+    hasDirectSource: Boolean(directSourceUrl),
+    linkVerified,
     clothing_types: clothingTypes.length > 0 ? clothingTypes : ['Casual Wear'],
-    master_categories: masterCategories.length > 0 ? masterCategories : ['men', 'women', 'kids'],
+    master_categories: masterCategories,
   };
 }
 
-function FilterPopover({ label, icon, options, selected, onToggle, colorClass }: { label: string; icon: React.ReactNode; options: string[]; selected: string[]; onToggle: (val: string) => void; colorClass: string; }) {
+function OfferSourceBadge({ promo, compact = false }: { promo: DBPromotion; compact?: boolean }) {
+  if (!promo.source) return null;
+
+  const isDirect = Boolean(promo.hasDirectSource);
+  const isUnreachable = promo.linkVerified === false;
+
+  const label = !isDirect
+    ? 'Search Source'
+    : isUnreachable
+      ? 'Link Unverified'
+      : compact
+        ? 'Source'
+        : 'Verified Source';
+
+  const titleText = !isDirect
+    ? 'No direct article URL saved — search Google to verify'
+    : promo.linkVerified === true
+      ? 'Reachable source link verified during sync'
+      : isUnreachable
+        ? 'Source link did not respond with HTTP 200 during sync'
+        : 'Open source article';
+
+  const colorClasses = !isDirect
+    ? 'text-gray-600 bg-gray-100 border-gray-200 hover:bg-gray-200'
+    : isUnreachable
+      ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+      : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100';
+
+  return (
+    <a
+      href={promo.source}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      title={titleText}
+      className={`inline-flex items-center gap-0.5 text-[9px] font-semibold border px-1.5 py-0.5 rounded transition-colors ${colorClasses}`}
+    >
+      {label} <ExternalLink className="w-2.5 h-2.5" />
+    </a>
+  );
+}
+
+function FilterPopover({
+  label,
+  icon,
+  options,
+  selected,
+  onToggle,
+  colorClass,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  options: string[];
+  selected: string[];
+  onToggle: (val: string) => void;
+  colorClass: string;
+}) {
   const [isOpen, setIsOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node) && buttonRef.current && !buttonRef.current.contains(e.target as Node)) {
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(e.target as Node) &&
+        buttonRef.current &&
+        !buttonRef.current.contains(e.target as Node)
+      ) {
         setIsOpen(false);
       }
     }
@@ -203,28 +393,47 @@ function FilterPopover({ label, icon, options, selected, onToggle, colorClass }:
 
   return (
     <div className="relative">
-      <button ref={buttonRef} type="button" onClick={() => setIsOpen(!isOpen)} className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${selected.length > 0 ? `${colorClass} text-white border-transparent` : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'}`}>
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => setIsOpen(!isOpen)}
+        className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+          selected.length > 0
+            ? `${colorClass} text-white border-transparent`
+            : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'
+        }`}
+      >
         {icon}
         {label}
-        {selected.length > 0 && <span className="ml-0.5 bg-white/30 text-[10px] rounded-full px-1.5 py-0 leading-tight">{selected.length}</span>}
+        {selected.length > 0 && (
+          <span className="ml-0.5 bg-white/30 text-[10px] rounded-full px-1.5 py-0 leading-tight">
+            {selected.length}
+          </span>
+        )}
         <ChevronDown className="w-3 h-3 ml-0.5" />
       </button>
       {isOpen && (
-        <div ref={popoverRef} className="absolute top-full left-0 mt-1.5 w-56 max-h-60 bg-white border border-gray-200 rounded-xl shadow-xl z-50 overflow-y-auto">
+        <div
+          ref={popoverRef}
+          className="absolute top-full left-0 mt-1.5 w-56 max-h-60 bg-white border border-gray-200 rounded-xl shadow-xl z-50 overflow-y-auto"
+        >
           <div className="p-1.5 space-y-0.5">
             {options.length === 0 ? (
               <p className="text-[11px] text-gray-400 p-2 text-center">No options available</p>
             ) : (
               options.map((opt) => (
-                <label key={opt} className="flex items-center gap-2 cursor-pointer hover:bg-amber-50 rounded-lg px-2.5 py-1.5 transition-colors">
-                  <input 
-                    type="checkbox" 
-                    checked={selected.includes(opt)} 
+                <label
+                  key={opt}
+                  className="flex items-center gap-2 cursor-pointer hover:bg-purple-50 rounded-lg px-2.5 py-1.5 transition-colors"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(opt)}
                     onChange={() => {
                       onToggle(opt);
                       setIsOpen(false);
-                    }} 
-                    className="w-3.5 h-3.5 rounded border-gray-300 text-amber-600 accent-amber-600" 
+                    }}
+                    className="w-3.5 h-3.5 rounded border-gray-300 text-purple-600 accent-purple-600"
                   />
                   <span className="text-[11px] text-gray-700">{opt}</span>
                 </label>
@@ -240,6 +449,7 @@ function FilterPopover({ label, icon, options, selected, onToggle, colorClass }:
 export default function UpcomingPage() {
   const searchQuery = useAppStore((s) => s.searchQuery);
   const intentFilters = useAppStore((s) => s.intentFilters);
+  const fetchPromotions = useAppStore((s) => s.fetchPromotions);
   const wishlistedItems = useAppStore((s) => s.wishlistedItems);
   const addToWishlist = useAppStore((s) => s.addToWishlist);
   const removeFromWishlist = useAppStore((s) => s.removeFromWishlist);
@@ -251,26 +461,27 @@ export default function UpcomingPage() {
 
   const { isAuthenticated, login, register } = useAuth();
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
 
-  const requireAuthAction = (action: () => void) => {
-    if (!isAuthenticated) {
-      setPendingAction(() => action);
-      setIsAuthModalOpen(true);
-    } else {
-      action();
-    }
-  };
+  const requireAuthAction = useCallback(
+    (action: () => void) => {
+      if (!isAuthenticated) {
+        setIsAuthModalOpen(true);
+      } else {
+        action();
+      }
+    },
+    [isAuthenticated],
+  );
 
-  const [dbPromotions, setDbPromotions] = useState<DBPromotion[]>([]);
+  const [fetchedPromotions, setFetchedPromotions] = useState<DBPromotion[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingLive, setSyncingLive] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const loadUpcomingOffers = useCallback(async () => {
     const response = await fetch(`${API_BASE_URL}/offers?status=upcoming&verifiedOnly=true&limit=500`);
-    const json = await response.json();
+    const json = await parseJsonResponse(response);
     if (!response.ok) {
       throw new Error(json?.error || `HTTP ${response.status}`);
     }
@@ -281,10 +492,10 @@ export default function UpcomingPage() {
         (p: DBPromotion) =>
           !isBlocked(p.brand_name) &&
           !isBlocked(p.store_name) &&
-          isFutureUpcomingDate(p.start_date, p.end_date)
+          isFutureUpcomingDate(p.start_date, p.end_date),
       );
-    setDbPromotions(mapped);
-    return mapped.length;
+    setFetchedPromotions(mapped);
+    return mapped;
   }, []);
 
   const handleSyncUpcomingLive = useCallback(async () => {
@@ -296,32 +507,33 @@ export default function UpcomingPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ purgeUnverified: true }),
       });
-      const json = await res.json();
+      const json = await parseJsonResponse(res);
       if (!res.ok || !json.success) {
         throw new Error(json.details || json.error || 'Upcoming live sync failed');
       }
       setLastSyncedAt(json.syncedAt || new Date().toISOString());
       await loadUpcomingOffers();
+      await fetchPromotions();
     } catch (err: any) {
       console.error('Upcoming live sync error:', err);
       setSyncError(err.message || 'Unable to sync live upcoming offers right now');
     } finally {
       setSyncingLive(false);
     }
-  }, [loadUpcomingOffers]);
+  }, [loadUpcomingOffers, fetchPromotions]);
 
   useEffect(() => {
     let isMounted = true;
     const init = async () => {
       setLoading(true);
       try {
-        const count = await loadUpcomingOffers();
-        if (isMounted && count === 0) {
+        const verified = await loadUpcomingOffers();
+        if (isMounted && verified.length === 0) {
           await handleSyncUpcomingLive();
         }
       } catch (err: any) {
+        console.error('Failed to load live upcoming sales:', err);
         if (isMounted) {
-          console.error('Failed to fetch upcoming sales:', err);
           setSyncError(err.message || 'Failed to load upcoming sales');
         }
       } finally {
@@ -336,6 +548,8 @@ export default function UpcomingPage() {
       isMounted = false;
     };
   }, [loadUpcomingOffers, handleSyncUpcomingLive]);
+
+  const dbPromotions = fetchedPromotions;
 
   const [masterTab, setMasterTab] = useState<MasterTab>('All');
   const [activeSubcategories, setActiveSubcategories] = useState<string[]>([]);
@@ -352,9 +566,15 @@ export default function UpcomingPage() {
 
   const query = searchQuery.toLowerCase().trim();
 
-  const globalHasMen = intentFilters.categories.length === 0 || intentFilters.categories.includes('Men');
-  const globalHasWomen = intentFilters.categories.length === 0 || intentFilters.categories.includes('Women');
-  const globalHasKids = intentFilters.categories.length === 0 || intentFilters.categories.includes('Kids');
+  const globalHasMen =
+    intentFilters.categories.length === 0 ||
+    intentFilters.categories.some((c) => c.toLowerCase() === 'men');
+  const globalHasWomen =
+    intentFilters.categories.length === 0 ||
+    intentFilters.categories.some((c) => c.toLowerCase() === 'women');
+  const globalHasKids =
+    intentFilters.categories.length === 0 ||
+    intentFilters.categories.some((c) => c.toLowerCase() === 'kids');
 
   const CATEGORY_KEYS: Record<string, 'men' | 'women' | 'kids' | null> = {
     Men: 'men',
@@ -397,57 +617,93 @@ export default function UpcomingPage() {
 
   const scrollSubcategories = useCallback((direction: 'left' | 'right') => {
     if (subcatScrollRef.current) {
-      subcatScrollRef.current.scrollBy({ left: direction === 'left' ? -200 : 200, behavior: 'smooth' });
+      subcatScrollRef.current.scrollBy({
+        left: direction === 'left' ? -200 : 200,
+        behavior: 'smooth',
+      });
     }
   }, []);
 
   const filteredDB = useMemo(() => {
-    let result = dbPromotions;
+    let result = dbPromotions.filter((p) => isFutureUpcomingDate(p.start_date, p.end_date));
 
     if (query) {
-      result = result.filter(p => `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality}`.toLowerCase().includes(query));
+      result = result.filter((p) =>
+        `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality} ${p.bank_name || ''}`
+          .toLowerCase()
+          .includes(query),
+      );
     }
 
-    result = result.filter(p => matchesFulfillmentChannel(p.channel, fulfillment));
+    result = result.filter((p) => matchesFulfillmentChannel(p.channel, fulfillment));
 
     if (masterTab !== 'All') {
       const lowerTab = masterTab.toLowerCase();
-      result = result.filter(p => p.master_categories.includes(lowerTab));
+      result = result.filter((p) => p.master_categories.includes(lowerTab));
     }
 
     if (activeSubcategories.length > 0) {
-      result = result.filter(p => {
+      result = result.filter((p) => {
         const pool = `${p.title} ${p.description} ${p.clothing_types.join(' ')}`.toLowerCase();
-        return activeSubcategories.some(sub => pool.includes(sub.toLowerCase()));
+        return activeSubcategories.some((sub) => pool.includes(sub.toLowerCase()));
       });
     }
 
     if (microLocationFilters.length > 0) {
-      result = result.filter(p => microLocationFilters.includes(p.locality));
+      result = result.filter((p) => microLocationFilters.includes(p.locality));
     }
 
     if (brandStoreFilters.length > 0) {
-      result = result.filter(p => brandStoreFilters.includes(p.brand_name));
+      result = result.filter((p) => brandStoreFilters.includes(p.brand_name));
     }
 
     if (bankOfferFilters.length > 0) {
-      result = result.filter(p => p.bank_name && bankOfferFilters.includes(p.bank_name));
+      result = result.filter((p) => p.bank_name && bankOfferFilters.includes(p.bank_name));
     }
 
     if (myCardsOnly) {
-      result = result.filter(p => p.card_variant && isUserCard(p.card_variant));
+      result = result.filter((p) =>
+        isUserCard(p.card_variant || '', `${p.title} ${p.description}`),
+      );
     }
 
     return result;
-  }, [dbPromotions, query, fulfillment, masterTab, activeSubcategories, microLocationFilters, brandStoreFilters, bankOfferFilters, myCardsOnly]);
+  }, [
+    dbPromotions,
+    query,
+    fulfillment,
+    masterTab,
+    activeSubcategories,
+    microLocationFilters,
+    brandStoreFilters,
+    bankOfferFilters,
+    myCardsOnly,
+  ]);
 
-  const allLocalities = useMemo(() => Array.from(new Set(dbPromotions.filter(p => p.channel !== 'online').map(p => p.locality))).filter(Boolean).sort(), [dbPromotions]);
-  const allStoreBrands = useMemo(() => Array.from(new Set(dbPromotions.map(p => p.brand_name))).filter(Boolean).sort(), [dbPromotions]);
-  const allBanks = useMemo(() => Array.from(new Set(dbPromotions.map(p => p.bank_name))).filter((b): b is string => Boolean(b)).sort(), [dbPromotions]);
+  const allLocalities = useMemo(
+    () =>
+      Array.from(
+        new Set(dbPromotions.filter((p) => p.channel !== 'online').map((p) => p.locality)),
+      )
+        .filter(Boolean)
+        .sort(),
+    [dbPromotions],
+  );
+  const allStoreBrands = useMemo(
+    () => Array.from(new Set(dbPromotions.map((p) => p.brand_name))).filter(Boolean).sort(),
+    [dbPromotions],
+  );
+  const allBanks = useMemo(
+    () =>
+      Array.from(new Set(dbPromotions.map((p) => p.bank_name)))
+        .filter((b): b is string => Boolean(b))
+        .sort(),
+    [dbPromotions],
+  );
 
   const storeCardsData = useMemo(() => {
     const storeMap = new Map<string, DBPromotion[]>();
-    filteredDB.forEach(p => {
+    filteredDB.forEach((p) => {
       const key = `${p.store_name}-${p.locality}`;
       const existing = storeMap.get(key) || [];
       existing.push(p);
@@ -458,7 +714,7 @@ export default function UpcomingPage() {
 
   const brandCardsData = useMemo(() => {
     const brandMap = new Map<string, DBPromotion[]>();
-    filteredDB.forEach(p => {
+    filteredDB.forEach((p) => {
       const key = p.brand_name;
       const existing = brandMap.get(key) || [];
       existing.push(p);
@@ -469,70 +725,84 @@ export default function UpcomingPage() {
 
   const bankCardsData = useMemo(() => {
     const bankMap = new Map<string, DBPromotion[]>();
-    filteredDB.filter(p => p.bank_name).forEach(p => {
-      const key = p.bank_name!;
-      const existing = bankMap.get(key) || [];
-      existing.push(p);
-      bankMap.set(key, existing);
-    });
+    filteredDB
+      .filter((p) => Boolean(p.bank_name))
+      .forEach((p) => {
+        const key = p.bank_name!;
+        const existing = bankMap.get(key) || [];
+        existing.push(p);
+        bankMap.set(key, existing);
+      });
     return Array.from(bankMap.values());
   }, [filteredDB]);
 
-  const handleWishlistToggle = useCallback((promoId: string) => {
-    requireAuthAction(async () => {
-      const isSaved = wishlistedItems.some((w) => String(w.id) === String(promoId));
-      const promo = dbPromotions.find((p) => String(p.id) === String(promoId));
+  const handleWishlistToggle = useCallback(
+    (promoId: string) => {
+      requireAuthAction(async () => {
+        const isSaved = wishlistedItems.some((w) => String(w.id) === String(promoId));
+        const promo = dbPromotions.find((p) => String(p.id) === String(promoId));
 
-      if (isSaved) {
-        removeFromWishlist(promoId);
-      } else if (promo) {
-        addToWishlist(promo as any);
-      }
-
-      try {
-        const userId = userPhone || localStorage.getItem('user_whatsapp_phone') || 'default_user';
         if (isSaved) {
-          await fetch('/api/wishlist', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id: userId, offer_id: promoId }),
-          });
-        } else {
-          await fetch('/api/wishlist', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id: userId, offer_id: promoId }),
-          });
+          removeFromWishlist(promoId);
+        } else if (promo) {
+          addToWishlist(promo as any);
         }
-      } catch (err) {
-        console.error('Failed to sync wishlist with database:', err);
-      }
-    });
-  }, [wishlistedItems, dbPromotions, userPhone, addToWishlist, removeFromWishlist, isAuthenticated]);
 
-  const handleReminderToggle = useCallback((promoId: string) => {
-    requireAuthAction(() => {
-      if (activeReminders.some((r) => String(r.id) === String(promoId))) {
-        removeReminder(promoId);
-        return;
-      }
-      const promo = dbPromotions.find((p) => String(p.id) === String(promoId));
-      if (!promo) return;
-      if (!userPhone) {
-        setPhoneInput('');
-        setPendingReminderPromo(promo);
-        setShowPhoneModal(true);
-        return;
-      }
-      addReminder(promo as any);
-    });
-  }, [dbPromotions, activeReminders, removeReminder, userPhone, addReminder, isAuthenticated]);
+        try {
+          const userId = userPhone || localStorage.getItem('user_whatsapp_phone') || 'default_user';
+          if (isSaved) {
+            await fetch(`${API_BASE_URL}/wishlist`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ user_id: userId, offer_id: promoId }),
+            });
+          } else {
+            await fetch(`${API_BASE_URL}/wishlist`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ user_id: userId, offer_id: promoId }),
+            });
+          }
+        } catch (err) {
+          console.error('Failed to sync wishlist with database:', err);
+        }
+      });
+    },
+    [wishlistedItems, dbPromotions, userPhone, addToWishlist, removeFromWishlist, requireAuthAction],
+  );
 
-  const handleShareClick = useCallback((name: string) => {
-    requireAuthAction(() => {
-      window.open(`https://wa.me/?text=${encodeURIComponent(`Check out upcoming DB offers at ${name}`)}`, '_blank');
-    });
-  }, [isAuthenticated]);
+  const handleReminderToggle = useCallback(
+    (promoId: string) => {
+      requireAuthAction(() => {
+        if (activeReminders.some((r) => String(r.id) === String(promoId))) {
+          removeReminder(promoId);
+          return;
+        }
+        const promo = dbPromotions.find((p) => String(p.id) === String(promoId));
+        if (!promo) return;
+        if (!userPhone) {
+          setPhoneInput('');
+          setPendingReminderPromo(promo);
+          setShowPhoneModal(true);
+          return;
+        }
+        addReminder(promo as any);
+      });
+    },
+    [dbPromotions, activeReminders, removeReminder, userPhone, addReminder, requireAuthAction],
+  );
+
+  const handleShareClick = useCallback(
+    (name: string) => {
+      requireAuthAction(() => {
+        window.open(
+          `https://wa.me/?text=${encodeURIComponent(`Check out upcoming offers at ${name}`)}`,
+          '_blank',
+        );
+      });
+    },
+    [requireAuthAction],
+  );
 
   const handleSavePhone = useCallback(() => {
     const cleaned = phoneInput.replace(/[\s\-()]/g, '');
@@ -546,16 +816,22 @@ export default function UpcomingPage() {
     }
   }, [phoneInput, setUserPhone, pendingReminderPromo, addReminder]);
 
-  const activeFilterCount = microLocationFilters.length + brandStoreFilters.length + bankOfferFilters.length + (myCardsOnly ? 1 : 0);
+  const activeFilterCount =
+    microLocationFilters.length +
+    brandStoreFilters.length +
+    bankOfferFilters.length +
+    (myCardsOnly ? 1 : 0);
 
   return (
     <div className="pb-8">
       <div className="flex items-center justify-between gap-2 mb-2 mt-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <Calendar className="w-5 h-5 text-amber-600" />
+          <Calendar className="w-5 h-5 text-purple-600" />
           <h2 className="text-lg font-bold text-gray-900">Upcoming Sales</h2>
-          <span className="text-xs text-amber-700 bg-amber-50 rounded-full px-2 py-0.5 font-semibold">
-            {filteredDB.length} upcoming events
+          <span className="text-xs text-purple-700 bg-purple-50 rounded-full px-2 py-0.5 font-semibold">
+            {fulfillment === 'banks'
+              ? `${bankCardsData.reduce((acc, grp) => acc + grp.length, 0)} bank offers`
+              : `${filteredDB.length} upcoming events`}
           </span>
         </div>
 
@@ -563,16 +839,16 @@ export default function UpcomingPage() {
           type="button"
           onClick={handleSyncUpcomingLive}
           disabled={syncingLive}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-60 transition-colors shadow-sm"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-60 transition-colors shadow-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
           {syncingLive ? 'Fetching Live Sources...' : 'Sync Live Offers'}
         </button>
       </div>
-      
+
       <p className="text-xs text-gray-500 flex items-center gap-1.5 mb-3 flex-wrap">
         <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-        <span>Live-fetched &amp; source-verified upcoming offers · Auto-updated daily</span>
+        <span>Headline-grounded upcoming clothing &amp; retail offers · Saved in Neon DB</span>
         {lastSyncedAt && (
           <span className="text-gray-400">
             · Synced {new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
@@ -581,22 +857,32 @@ export default function UpcomingPage() {
       </p>
 
       {syncError && (
-        <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+        <div className="mb-3 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
           {syncError}
         </div>
       )}
 
       <div className="flex gap-2 bg-gray-100 rounded-xl p-1 mb-3 w-fit">
         {MASTER_TABS.map((tab) => {
-          const isDisabled = (tab.key === 'Men' && !globalHasMen) || (tab.key === 'Women' && !globalHasWomen) || (tab.key === 'Kids' && !globalHasKids);
+          const isDisabled =
+            (tab.key === 'Men' && !globalHasMen) ||
+            (tab.key === 'Women' && !globalHasWomen) ||
+            (tab.key === 'Kids' && !globalHasKids);
           return (
             <button
               key={tab.key}
               type="button"
               disabled={isDisabled}
-              onClick={() => { setMasterTab(tab.key); setActiveSubcategories([]); }}
+              onClick={() => {
+                setMasterTab(tab.key);
+                setActiveSubcategories([]);
+              }}
               className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                masterTab === tab.key ? 'bg-white text-amber-700 shadow-sm' : isDisabled ? 'text-gray-300 cursor-not-allowed bg-transparent' : 'text-gray-500 hover:text-gray-700'
+                masterTab === tab.key
+                  ? 'bg-white text-purple-700 shadow-sm'
+                  : isDisabled
+                    ? 'text-gray-300 cursor-not-allowed bg-transparent'
+                    : 'text-gray-500 hover:text-gray-700'
               }`}
             >
               <span>{tab.icon}</span>
@@ -609,27 +895,46 @@ export default function UpcomingPage() {
       {masterTab !== 'All' && dynamicSubcategories.length > 0 && (
         <section className="mb-3 max-w-full">
           <div className="flex items-center gap-1">
-            <button onClick={() => scrollSubcategories('left')} className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-amber-50 hover:text-amber-600 transition-colors shadow-sm">
+            <button
+              onClick={() => scrollSubcategories('left')}
+              className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-purple-50 hover:text-purple-600 transition-colors shadow-sm"
+            >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <div ref={subcatScrollRef} className="flex gap-2 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-1 flex-1 min-w-0 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-gray-300 [&::-webkit-scrollbar-thumb]:rounded-full" style={{ scrollbarWidth: 'thin', scrollbarColor: '#d1d5db transparent' }}>
+            <div
+              ref={subcatScrollRef}
+              className="flex gap-2 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-1 flex-1 min-w-0 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-gray-300 [&::-webkit-scrollbar-thumb]:rounded-full"
+              style={{ scrollbarWidth: 'thin', scrollbarColor: '#d1d5db transparent' }}
+            >
               {dynamicSubcategories.map((sc) => {
                 const isActive = activeSubcategories.includes(sc.label);
                 return (
                   <button
                     key={sc.id}
-                    onClick={() => setActiveSubcategories(prev => prev.includes(sc.label) ? prev.filter(x => x !== sc.label) : [...prev, sc.label])}
+                    onClick={() =>
+                      setActiveSubcategories((prev) =>
+                        prev.includes(sc.label)
+                          ? prev.filter((x) => x !== sc.label)
+                          : [...prev, sc.label],
+                      )
+                    }
                     className={`snap-start shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all focus:outline-none whitespace-nowrap ${
-                      isActive ? 'bg-amber-600 text-white shadow-sm' : 'bg-white text-gray-600 border border-gray-200 hover:border-gray-300'
+                      isActive
+                        ? 'bg-purple-600 text-white shadow-sm'
+                        : 'bg-white text-gray-600 border border-gray-200 hover:border-gray-300'
                     }`}
                   >
-                    <span className="text-sm">{sc.icon}</span>{sc.label}
+                    <span className="text-sm">{sc.icon}</span>
+                    {sc.label}
                     {isActive && <CheckSmall />}
                   </button>
                 );
               })}
             </div>
-            <button onClick={() => scrollSubcategories('right')} className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-amber-50 hover:text-amber-600 transition-colors shadow-sm">
+            <button
+              onClick={() => scrollSubcategories('right')}
+              className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-purple-50 hover:text-purple-600 transition-colors shadow-sm"
+            >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
@@ -638,41 +943,126 @@ export default function UpcomingPage() {
 
       <div className="mb-2">
         <div className="flex gap-0 bg-gray-100 rounded-xl p-1 w-fit">
-          <button onClick={() => setFulfillment('offline')} className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${fulfillment === 'offline' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+          <button
+            onClick={() => setFulfillment('offline')}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              fulfillment === 'offline'
+                ? 'bg-white text-purple-700 shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
             <Building className="w-3.5 h-3.5" /> Offline Stores
           </button>
-          <button onClick={() => setFulfillment('online')} className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${fulfillment === 'online' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+          <button
+            onClick={() => setFulfillment('online')}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              fulfillment === 'online'
+                ? 'bg-white text-purple-700 shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
             <ShoppingBag className="w-3.5 h-3.5" /> Online Stores
           </button>
-          <button onClick={() => setFulfillment('brands')} className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${fulfillment === 'brands' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+          <button
+            onClick={() => setFulfillment('brands')}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              fulfillment === 'brands'
+                ? 'bg-white text-purple-700 shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
             <Sparkles className="w-3.5 h-3.5" /> Brands
           </button>
-          <button onClick={() => setFulfillment('banks')} className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${fulfillment === 'banks' ? 'bg-white text-amber-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+          <button
+            onClick={() => setFulfillment('banks')}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              fulfillment === 'banks'
+                ? 'bg-white text-purple-700 shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
             <Landmark className="w-3.5 h-3.5" /> Banks
+            {allBanks.length > 0 && (
+              <span className="ml-0.5 text-[10px] bg-blue-100 text-blue-700 rounded-full px-1.5 py-0">
+                {allBanks.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
       <div className="flex items-center gap-2 mb-3 flex-wrap bg-gray-50 rounded-xl px-3 py-2 border border-gray-100">
         {fulfillment !== 'online' && (
-          <FilterPopover label="Location" icon={<MapPin className="w-3 h-3" />} options={allLocalities} selected={microLocationFilters} onToggle={(loc) => setMicroLocationFilters(prev => prev.includes(loc) ? prev.filter(l => l !== loc) : [...prev, loc])} colorClass="bg-amber-600" />
+          <FilterPopover
+            label="Location"
+            icon={<MapPin className="w-3 h-3" />}
+            options={allLocalities}
+            selected={microLocationFilters}
+            onToggle={(loc) =>
+              setMicroLocationFilters((prev) =>
+                prev.includes(loc) ? prev.filter((l) => l !== loc) : [...prev, loc],
+              )
+            }
+            colorClass="bg-purple-600"
+          />
         )}
-        <FilterPopover label="Brand" icon={<Store className="w-3 h-3" />} options={allStoreBrands} selected={brandStoreFilters} onToggle={(b) => setBrandStoreFilters(prev => prev.includes(b) ? prev.filter(x => x !== b) : [...prev, b])} colorClass="bg-amber-600" />
-        <FilterPopover label="Bank" icon={<Banknote className="w-3 h-3" />} options={allBanks} selected={bankOfferFilters} onToggle={(b) => setBankOfferFilters(prev => prev.includes(b) ? prev.filter(x => x !== b) : [...prev, b])} colorClass="bg-amber-600" />
-        
-        <button onClick={() => setMyCardsOnly(!myCardsOnly)} className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap flex items-center gap-1 ${myCardsOnly ? 'bg-amber-600 text-white border-transparent' : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'}`}>
-          <Star className={`w-3 h-3 ${myCardsOnly ? 'text-white' : 'text-gray-400'}`} /> My Cards Only
+        <FilterPopover
+          label="Brand"
+          icon={<Store className="w-3 h-3" />}
+          options={allStoreBrands}
+          selected={brandStoreFilters}
+          onToggle={(b) =>
+            setBrandStoreFilters((prev) =>
+              prev.includes(b) ? prev.filter((x) => x !== b) : [...prev, b],
+            )
+          }
+          colorClass="bg-purple-600"
+        />
+        <FilterPopover
+          label="Bank"
+          icon={<Banknote className="w-3 h-3" />}
+          options={allBanks}
+          selected={bankOfferFilters}
+          onToggle={(b) =>
+            setBankOfferFilters((prev) =>
+              prev.includes(b) ? prev.filter((x) => x !== b) : [...prev, b],
+            )
+          }
+          colorClass="bg-purple-600"
+        />
+
+        <button
+          onClick={() => setMyCardsOnly(!myCardsOnly)}
+          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap flex items-center gap-1 ${
+            myCardsOnly
+              ? 'bg-purple-600 text-white border-transparent'
+              : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'
+          }`}
+        >
+          <Star className={`w-3 h-3 ${myCardsOnly ? 'text-white' : 'text-gray-400'}`} /> My Cards
+          Only
         </button>
 
         {activeFilterCount > 0 && (
-          <button onClick={() => { setMicroLocationFilters([]); setBrandStoreFilters([]); setBankOfferFilters([]); setMyCardsOnly(false); }} className="flex items-center gap-1 text-[11px] font-semibold text-amber-600 hover:text-amber-800">
+          <button
+            onClick={() => {
+              setMicroLocationFilters([]);
+              setBrandStoreFilters([]);
+              setBankOfferFilters([]);
+              setMyCardsOnly(false);
+            }}
+            className="flex items-center gap-1 text-[11px] font-semibold text-purple-600 hover:text-purple-800"
+          >
             <X className="w-3 h-3" /> Clear
           </button>
         )}
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-16"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-amber-700"></div></div>
+      {(loading || syncingLive) && dbPromotions.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-16 gap-3">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-700"></div>
+          <p className="text-xs text-gray-500">Fetching upcoming clothing &amp; bank offers...</p>
+        </div>
       ) : (
         <>
           {fulfillment === 'banks' && (
@@ -680,46 +1070,77 @@ export default function UpcomingPage() {
               {bankCardsData.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Landmark className="w-12 h-12 text-gray-300 mb-3" />
-                  <p className="text-sm text-gray-400 font-medium">No database bank offers found.</p>
+                  <p className="text-sm text-gray-400 font-medium">
+                    No upcoming bank offers match your current filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSyncUpcomingLive}
+                    className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
+                  >
+                    Refresh Bank &amp; Store Offers
+                  </button>
                 </div>
               ) : (
                 bankCardsData.map((promos, idx) => {
                   const firstPromo = promos[0];
                   const bankName = firstPromo.bank_name!;
+                  const uniqueCards = Array.from(
+                    new Set(promos.map((p) => p.card_variant).filter(Boolean)),
+                  );
 
-                  const isBankWishlisted = wishlistedItems.some(w => String(w.id) === String(firstPromo.id));
-                  const isBankReminder = activeReminders.some(r => promos.some(p => String(p.id) === String(r.id)));
+                  const isBankWishlisted = wishlistedItems.some(
+                    (w) => String(w.id) === String(firstPromo.id),
+                  );
+                  const isBankReminder = activeReminders.some((r) =>
+                    promos.some((p) => String(p.id) === String(r.id)),
+                  );
 
                   return (
-                    <div key={idx} className="bg-white rounded-xl border border-blue-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow">
+                    <div
+                      key={idx}
+                      className="bg-white rounded-xl border border-blue-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow"
+                    >
                       <div className="flex items-center gap-3 p-3">
                         <div className="w-12 h-12 rounded-xl flex items-center justify-center text-lg font-bold text-white shadow-sm flex-shrink-0 bg-blue-900">
                           🏦
                         </div>
                         <div className="flex-1 min-w-0">
                           <h4 className="text-sm font-bold text-gray-900">{bankName}</h4>
-                          <p className="text-[11px] text-gray-500">{promos.length} upcoming offers</p>
+                          <p className="text-[11px] text-gray-500">
+                            {promos.length} upcoming {promos.length === 1 ? 'offer' : 'offers'}
+                            {uniqueCards.length > 0 && ` · ${uniqueCards.join(', ')}`}
+                          </p>
                         </div>
-                        
-                        {/* BANK CARD ACTION BUTTONS */}
+
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleWishlistToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                              isBankWishlisted ? 'text-pink-600 bg-pink-50' : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                              isBankWishlisted
+                                ? 'text-pink-600 bg-pink-50'
+                                : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
                             }`}
                             aria-label="Wishlist Bank"
                           >
-                            <Heart className={`w-4 h-4 ${isBankWishlisted ? 'fill-current' : ''}`} />
+                            <Heart
+                              className={`w-4 h-4 ${isBankWishlisted ? 'fill-current' : ''}`}
+                            />
                           </button>
-                          <button onClick={() => handleShareClick(bankName)} className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors" aria-label="Share Bank">
+                          <button
+                            onClick={() => handleShareClick(bankName)}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
+                            aria-label="Share Bank"
+                          >
                             <Share2 className="w-4 h-4" />
                           </button>
-                          <button 
-                            onClick={() => handleReminderToggle(firstPromo.id)} 
+                          <button
+                            onClick={() => handleReminderToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                              isBankReminder ? 'text-amber-500 bg-amber-50' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
+                              isBankReminder
+                                ? 'text-purple-500 bg-purple-50'
+                                : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
                             }`}
                             aria-label="Reminder Bank"
                           >
@@ -729,43 +1150,84 @@ export default function UpcomingPage() {
                       </div>
 
                       <div className="border-t border-gray-100 p-3">
-                         <div className="space-y-1.5">
-                            {promos.map(p => {
-                              const isOfferWishlisted = wishlistedItems.some(w => String(w.id) === String(p.id));
-                              const isOfferReminder = activeReminders.some(r => String(r.id) === String(p.id));
+                        <div className="space-y-1.5">
+                          {promos.map((p) => {
+                            const isOfferWishlisted = wishlistedItems.some(
+                              (w) => String(w.id) === String(p.id),
+                            );
+                            const isOfferReminder = activeReminders.some(
+                              (r) => String(r.id) === String(p.id),
+                            );
 
-                              return (
-                                <div key={p.id} className="flex justify-between items-center text-[10px] bg-blue-50 p-2 rounded gap-2">
-                                  <div className="min-w-0 flex-1"><span className="font-semibold">{p.title}</span> <span className="text-gray-500 truncate">at {p.store_name}</span></div>
-                                  
-                                  {/* BANK SUB-OFFER ACTION BUTTONS */}
-                                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleWishlistToggle(p.id)}
-                                      className={`p-1 rounded transition-colors ${
-                                        isOfferWishlisted ? 'text-pink-600 bg-pink-100' : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                            return (
+                              <div
+                                key={p.id}
+                                className="flex justify-between items-start text-[10px] bg-blue-50 p-2.5 rounded-lg gap-2 border border-blue-100"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                                    <span className="font-bold text-gray-900 text-[11px]">
+                                      {p.title}
+                                    </span>
+                                    {p.card_variant && (
+                                      <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded">
+                                        <CreditCard className="w-2.5 h-2.5" />
+                                        {p.card_variant}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {p.description && p.description !== p.title && (
+                                    <p className="text-[10px] text-gray-600 line-clamp-2 mb-0.5">
+                                      {p.description}
+                                    </p>
+                                  )}
+                                  <span className="text-gray-500">
+                                    Valid on {p.store_name} · {p.locality} · Starts {formatDate(p.start_date)}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 flex-shrink-0">
+                                  <OfferSourceBadge promo={p} compact />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleWishlistToggle(p.id)}
+                                    className={`p-1 rounded transition-colors ${
+                                      isOfferWishlisted
+                                        ? 'text-pink-600 bg-pink-100'
+                                        : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                                    }`}
+                                    aria-label="Wishlist Offer"
+                                  >
+                                    <Heart
+                                      className={`w-3.5 h-3.5 ${
+                                        isOfferWishlisted ? 'fill-current' : ''
                                       }`}
-                                      aria-label="Wishlist Offer"
-                                    >
-                                      <Heart className={`w-3.5 h-3.5 ${isOfferWishlisted ? 'fill-current' : ''}`} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleReminderToggle(p.id)}
-                                      className={`p-1 rounded transition-colors ${
-                                        isOfferReminder ? 'text-amber-500 bg-amber-100' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReminderToggle(p.id)}
+                                    className={`p-1 rounded transition-colors ${
+                                      isOfferReminder
+                                        ? 'text-purple-500 bg-purple-100'
+                                        : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
+                                    }`}
+                                    aria-label="Reminder Offer"
+                                  >
+                                    <Bell
+                                      className={`w-3.5 h-3.5 ${
+                                        isOfferReminder ? 'fill-current' : ''
                                       }`}
-                                      aria-label="Reminder Offer"
-                                    >
-                                      <Bell className={`w-3.5 h-3.5 ${isOfferReminder ? 'fill-current' : ''}`} />
-                                    </button>
-                                    <div className="font-bold text-amber-600">{p.discountLabel}</div>
+                                    />
+                                  </button>
+                                  <div className="font-bold text-purple-700 bg-purple-100 px-1.5 py-0.5 rounded">
+                                    {p.discountLabel}
                                   </div>
                                 </div>
-                              );
-                            })}
-                         </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   );
@@ -779,45 +1241,68 @@ export default function UpcomingPage() {
               {brandCardsData.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Sparkles className="w-12 h-12 text-gray-300 mb-3" />
-                  <p className="text-sm text-gray-400 font-medium">No database brands found.</p>
+                  <p className="text-sm text-gray-400 font-medium">No upcoming brands found.</p>
                 </div>
               ) : (
                 brandCardsData.map((promos, idx) => {
                   const firstPromo = promos[0];
                   const brandName = firstPromo.brand_name;
-                  const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(brandName)}&background=d97706&color=fff&size=120&bold=true`;
-                  const allTypes = Array.from(new Set(promos.flatMap(p => p.clothing_types)));
+                  const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                    brandName,
+                  )}&background=9333ea&color=fff&size=120&bold=true`;
+                  const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
 
-                  const isBrandWishlisted = wishlistedItems.some(w => String(w.id) === String(firstPromo.id));
-                  const isBrandReminder = activeReminders.some(r => promos.some(p => String(p.id) === String(r.id)));
+                  const isBrandWishlisted = wishlistedItems.some(
+                    (w) => String(w.id) === String(firstPromo.id),
+                  );
+                  const isBrandReminder = activeReminders.some((r) =>
+                    promos.some((p) => String(p.id) === String(r.id)),
+                  );
 
                   return (
-                    <div key={idx} className="bg-white rounded-xl border border-amber-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow p-3">
+                    <div
+                      key={idx}
+                      className="bg-white rounded-xl border border-purple-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow p-3"
+                    >
                       <div className="flex items-start gap-3">
-                        <img src={imageUrl} alt={brandName} className="w-12 h-12 rounded-xl object-cover shadow-sm flex-shrink-0" />
+                        <img
+                          src={imageUrl}
+                          alt={brandName}
+                          className="w-12 h-12 rounded-xl object-cover shadow-sm flex-shrink-0"
+                        />
                         <div className="flex-1 min-w-0">
                           <h4 className="text-sm font-bold text-gray-900">{brandName}</h4>
                           <p className="text-[11px] text-gray-600 mt-1">{allTypes.join(', ')}</p>
                         </div>
-                        
+
                         <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => handleWishlistToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                              isBrandWishlisted ? 'text-pink-600 bg-pink-50' : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                              isBrandWishlisted
+                                ? 'text-pink-600 bg-pink-50'
+                                : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
                             }`}
                             aria-label="Wishlist Brand"
                           >
-                            <Heart className={`w-4 h-4 ${isBrandWishlisted ? 'fill-current' : ''}`} />
+                            <Heart
+                              className={`w-4 h-4 ${isBrandWishlisted ? 'fill-current' : ''}`}
+                            />
                           </button>
-                          <button onClick={() => handleShareClick(brandName)} className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors" aria-label="Share Brand">
+                          <button
+                            onClick={() => handleShareClick(brandName)}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
+                            aria-label="Share Brand"
+                          >
                             <Share2 className="w-4 h-4" />
                           </button>
-                          <button 
-                            onClick={() => handleReminderToggle(firstPromo.id)} 
+                          <button
+                            onClick={() => handleReminderToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                              isBrandReminder ? 'text-amber-500 bg-amber-50' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
+                              isBrandReminder
+                                ? 'text-purple-500 bg-purple-50'
+                                : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
                             }`}
                             aria-label="Reminder Brand"
                           >
@@ -827,38 +1312,69 @@ export default function UpcomingPage() {
                       </div>
 
                       <div className="mt-3 space-y-1.5 border-t border-gray-100 pt-3">
-                        {promos.map(p => {
-                          const isOfferWishlisted = wishlistedItems.some(w => String(w.id) === String(p.id));
-                          const isOfferReminder = activeReminders.some(r => String(r.id) === String(p.id));
+                        {promos.map((p) => {
+                          const isOfferWishlisted = wishlistedItems.some(
+                            (w) => String(w.id) === String(p.id),
+                          );
+                          const isOfferReminder = activeReminders.some(
+                            (r) => String(r.id) === String(p.id),
+                          );
 
                           return (
-                            <div key={p.id} className="flex items-start gap-2 p-2 rounded-lg bg-amber-50 border border-amber-100">
-                               <Sparkles className="w-3 h-3 text-amber-500 mt-0.5" />
-                               <div className="flex-1 min-w-0"><p className="text-[11px] font-semibold text-gray-800">{p.title}</p></div>
-                               
-                               <div className="flex items-center gap-1.5">
-                                 <button
-                                   type="button"
-                                   onClick={() => handleWishlistToggle(p.id)}
-                                   className={`p-1 rounded transition-colors ${
-                                     isOfferWishlisted ? 'text-pink-600 bg-pink-100' : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
-                                   }`}
-                                   aria-label="Wishlist Offer"
-                                 >
-                                   <Heart className={`w-3.5 h-3.5 ${isOfferWishlisted ? 'fill-current' : ''}`} />
-                                 </button>
-                                 <button
-                                   type="button"
-                                   onClick={() => handleReminderToggle(p.id)}
-                                   className={`p-1 rounded transition-colors ${
-                                     isOfferReminder ? 'text-amber-500 bg-amber-100' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
-                                   }`}
-                                   aria-label="Reminder Offer"
-                                 >
-                                   <Bell className={`w-3.5 h-3.5 ${isOfferReminder ? 'fill-current' : ''}`} />
-                                 </button>
-                                 <span className="text-[10px] font-bold text-amber-700 bg-amber-100 rounded px-1.5 py-0.5">{p.discountLabel}</span>
-                               </div>
+                            <div
+                              key={p.id}
+                              className="flex items-start gap-2 p-2 rounded-lg bg-purple-50 border border-purple-100"
+                            >
+                              <Sparkles className="w-3 h-3 text-purple-500 mt-0.5" />
+                              <div className="flex-1 min-w-0">
+                                <p className="text-[11px] font-semibold text-gray-800">{p.title}</p>
+                                <div className="mt-0.5">
+                                  <OfferSourceBadge promo={p} />
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleWishlistToggle(p.id)}
+                                  className={`p-1 rounded transition-colors ${
+                                    isOfferWishlisted
+                                      ? 'text-pink-600 bg-pink-100'
+                                      : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                                  }`}
+                                  aria-label="Wishlist Offer"
+                                >
+                                  <Heart
+                                    className={`w-3.5 h-3.5 ${
+                                      isOfferWishlisted ? 'fill-current' : ''
+                                    }`}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReminderToggle(p.id)}
+                                  className={`p-1 rounded transition-colors ${
+                                    isOfferReminder
+                                      ? 'text-purple-500 bg-purple-100'
+                                      : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
+                                  }`}
+                                  aria-label="Reminder Offer"
+                                >
+                                  <Bell
+                                    className={`w-3.5 h-3.5 ${
+                                      isOfferReminder ? 'fill-current' : ''
+                                    }`}
+                                  />
+                                </button>
+                                <div className="text-right">
+                                  <span className="text-[10px] font-bold text-purple-700 bg-purple-100 rounded px-1.5 py-0.5 block">
+                                    {p.discountLabel}
+                                  </span>
+                                  <span className="text-[9px] text-gray-400 mt-0.5 block">
+                                    Starts {formatDate(p.start_date)}
+                                  </span>
+                                </div>
+                              </div>
                             </div>
                           );
                         })}
@@ -875,7 +1391,9 @@ export default function UpcomingPage() {
               {storeCardsData.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <Calendar className="w-12 h-12 text-gray-300 mb-3" />
-                  <p className="text-sm text-gray-400 font-medium">No upcoming sales match your category/filters</p>
+                  <p className="text-sm text-gray-400 font-medium">
+                    No upcoming sales match your category/filters
+                  </p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -883,22 +1401,38 @@ export default function UpcomingPage() {
                     const firstPromo = promos[0];
                     const storeName = firstPromo.store_name;
                     const locality = firstPromo.locality;
-                    const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(storeName)}&background=d97706&color=fff&size=120&bold=true`;
-                    const allTypes = Array.from(new Set(promos.flatMap(p => p.clothing_types)));
-                    
-                    const storeOffers = promos.filter(p => !p.bank_name);
+                    const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                      storeName,
+                    )}&background=9333ea&color=fff&size=120&bold=true`;
+                    const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
 
-                    const isStoreWishlisted = wishlistedItems.some(w => String(w.id) === String(firstPromo.id));
-                    const isStoreReminder = activeReminders.some(r => promos.some(p => String(p.id) === String(r.id)));
+                    const nonBankOffers = promos.filter((p) => !p.bank_name);
+                    const storeOffers = nonBankOffers.length > 0 ? nonBankOffers : promos;
+
+                    const isStoreWishlisted = wishlistedItems.some(
+                      (w) => String(w.id) === String(firstPromo.id),
+                    );
+                    const isStoreReminder = activeReminders.some((r) =>
+                      promos.some((p) => String(p.id) === String(r.id)),
+                    );
 
                     return (
-                      <div key={idx} className="bg-white rounded-xl border border-amber-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow">
+                      <div
+                        key={idx}
+                        className="bg-white rounded-xl border border-purple-200 overflow-hidden shadow-sm hover:shadow-md transition-shadow"
+                      >
                         <div className="flex items-start gap-3 p-3">
-                          <img src={imageUrl} alt={storeName} className="w-12 h-12 rounded-xl object-cover shadow-sm flex-shrink-0" />
+                          <img
+                            src={imageUrl}
+                            alt={storeName}
+                            className="w-12 h-12 rounded-xl object-cover shadow-sm flex-shrink-0"
+                          />
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <h4 className="text-sm font-bold text-gray-900">{storeName}</h4>
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700">⏳ Upcoming Sale</span>
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                                ⏳ Upcoming Sale
+                              </span>
                             </div>
                             <p className="flex items-center gap-1 text-[11px] text-gray-500 mt-0.5">
                               <MapPin className="w-3 h-3 text-gray-400" /> {locality}
@@ -906,13 +1440,21 @@ export default function UpcomingPage() {
                             <p className="text-[11px] text-gray-600 mt-1">
                               {allTypes.map((ct, i) => (
                                 <span key={i}>
-                                  <span className={activeSubcategories.includes(ct) ? 'font-bold text-amber-700 bg-amber-50 rounded px-1' : ''}>{ct}</span>
+                                  <span
+                                    className={
+                                      activeSubcategories.includes(ct)
+                                        ? 'font-bold text-purple-700 bg-purple-50 rounded px-1'
+                                        : ''
+                                    }
+                                  >
+                                    {ct}
+                                  </span>
                                   {i < allTypes.length - 1 && <span className="mx-0.5">·</span>}
                                 </span>
                               ))}
                             </p>
                           </div>
-                          
+
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -924,63 +1466,106 @@ export default function UpcomingPage() {
                               }`}
                               aria-label="Wishlist"
                             >
-                              <Heart className={`w-4 h-4 ${isStoreWishlisted ? 'fill-current' : ''}`} />
+                              <Heart
+                                className={`w-4 h-4 ${isStoreWishlisted ? 'fill-current' : ''}`}
+                              />
                             </button>
-                            <button onClick={() => handleShareClick(storeName)} className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors">
+                            <button
+                              onClick={() => handleShareClick(storeName)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
+                            >
                               <Share2 className="w-4 h-4" />
                             </button>
-                            <button 
-                              onClick={() => handleReminderToggle(firstPromo.id)} 
+                            <button
+                              onClick={() => handleReminderToggle(firstPromo.id)}
                               className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
-                                isStoreReminder ? 'text-amber-500 bg-amber-50' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
+                                isStoreReminder
+                                  ? 'text-purple-500 bg-purple-50'
+                                  : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
                               }`}
                             >
-                              <Bell className={`w-4 h-4 ${isStoreReminder ? 'fill-current' : ''}`} />
+                              <Bell
+                                className={`w-4 h-4 ${isStoreReminder ? 'fill-current' : ''}`}
+                              />
                             </button>
                           </div>
                         </div>
 
                         {storeOffers.length > 0 && (
                           <div className="px-3 pb-2 border-t border-gray-100 pt-2 space-y-1.5">
-                            {storeOffers.map(so => {
-                              const isOfferWishlisted = wishlistedItems.some(w => String(w.id) === String(so.id));
-                              const isOfferReminder = activeReminders.some(r => String(r.id) === String(so.id));
-                              
+                            {storeOffers.map((so) => {
+                              const isOfferWishlisted = wishlistedItems.some(
+                                (w) => String(w.id) === String(so.id),
+                              );
+                              const isOfferReminder = activeReminders.some(
+                                (r) => String(r.id) === String(so.id),
+                              );
+
                               return (
-                                <div key={so.id} className="flex items-start gap-2 p-2 rounded-lg bg-amber-50 border border-amber-100">
-                                  <Tag className="w-3 h-3 text-amber-500 mt-0.5" />
+                                <div
+                                  key={so.id}
+                                  className="flex items-start gap-2 p-2 rounded-lg bg-purple-50 border border-purple-100"
+                                >
+                                  <Tag className="w-3 h-3 text-purple-500 mt-0.5" />
                                   <div className="flex-1 min-w-0">
-                                    <p className="text-[11px] font-semibold text-gray-800">{so.title}</p>
-                                    <p className="text-[10px] text-gray-500 truncate">{so.description}</p>
+                                    <p className="text-[11px] font-semibold text-gray-800">
+                                      {so.title}
+                                    </p>
+                                    <p className="text-[10px] text-gray-500 line-clamp-2">
+                                      {so.description}
+                                    </p>
+                                    <div className="mt-0.5">
+                                      <OfferSourceBadge promo={so} />
+                                    </div>
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <button
                                       type="button"
                                       onClick={() => handleWishlistToggle(so.id)}
                                       className={`p-1 rounded transition-colors ${
-                                        isOfferWishlisted ? 'text-pink-600 bg-pink-100' : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
+                                        isOfferWishlisted
+                                          ? 'text-pink-600 bg-pink-100'
+                                          : 'text-gray-400 hover:text-pink-600 hover:bg-pink-50'
                                       }`}
                                       aria-label="Wishlist Offer"
-                                      title={isOfferWishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}
+                                      title={
+                                        isOfferWishlisted
+                                          ? 'Remove from Wishlist'
+                                          : 'Add to Wishlist'
+                                      }
                                     >
-                                      <Heart className={`w-3.5 h-3.5 ${isOfferWishlisted ? 'fill-current' : ''}`} />
+                                      <Heart
+                                        className={`w-3.5 h-3.5 ${
+                                          isOfferWishlisted ? 'fill-current' : ''
+                                        }`}
+                                      />
                                     </button>
-                                    
+
                                     <button
                                       type="button"
                                       onClick={() => handleReminderToggle(so.id)}
                                       className={`p-1 rounded transition-colors ${
-                                        isOfferReminder ? 'text-amber-500 bg-amber-100' : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50'
+                                        isOfferReminder
+                                          ? 'text-purple-500 bg-purple-100'
+                                          : 'text-gray-400 hover:text-purple-500 hover:bg-purple-50'
                                       }`}
                                       aria-label="Reminder Offer"
                                       title={isOfferReminder ? 'Remove Reminder' : 'Set Reminder'}
                                     >
-                                      <Bell className={`w-3.5 h-3.5 ${isOfferReminder ? 'fill-current' : ''}`} />
+                                      <Bell
+                                        className={`w-3.5 h-3.5 ${
+                                          isOfferReminder ? 'fill-current' : ''
+                                        }`}
+                                      />
                                     </button>
 
                                     <div className="text-right">
-                                      <span className="text-[10px] font-bold text-amber-700 bg-amber-100 rounded px-1.5 py-0.5 block">{so.discountLabel}</span>
-                                      <span className="text-[9px] text-gray-400 mt-0.5 block">Starts {formatDate(so.start_date)}</span>
+                                      <span className="text-[10px] font-bold text-purple-700 bg-purple-100 rounded px-1.5 py-0.5 block">
+                                        {so.discountLabel}
+                                      </span>
+                                      <span className="text-[9px] text-gray-400 mt-0.5 block">
+                                        Starts {formatDate(so.start_date)}
+                                      </span>
                                     </div>
                                   </div>
                                 </div>
@@ -1001,12 +1586,37 @@ export default function UpcomingPage() {
       {showPhoneModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
           <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-sm mx-4 w-full">
-            <div className="flex items-center gap-2 mb-4"><Bell className="w-5 h-5 text-amber-500" /><h3 className="text-base font-bold text-gray-900">Set Up Reminders</h3></div>
-            <p className="text-xs text-gray-500 mb-4">Enter your WhatsApp number to receive sale reminders.</p>
-            <input type="tel" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} placeholder="+91 9876543210" className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-amber-400 outline-none mb-4" />
+            <div className="flex items-center gap-2 mb-4">
+              <Bell className="w-5 h-5 text-purple-500" />
+              <h3 className="text-base font-bold text-gray-900">Set Up Reminders</h3>
+            </div>
+            <p className="text-xs text-gray-500 mb-4">
+              Enter your WhatsApp number to receive sale reminders.
+            </p>
+            <input
+              type="tel"
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder="+91 9876543210"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 text-sm focus:ring-2 focus:ring-purple-400 outline-none mb-4"
+            />
             <div className="flex gap-2">
-              <button onClick={() => { setShowPhoneModal(false); setPendingReminderPromo(null); }} className="flex-1 px-4 py-2 rounded-xl text-sm font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200">Cancel</button>
-              <button onClick={handleSavePhone} disabled={phoneInput.trim().length < 10} className="flex-1 px-4 py-2 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-amber-500 to-orange-600 shadow-md">Save & Continue</button>
+              <button
+                onClick={() => {
+                  setShowPhoneModal(false);
+                  setPendingReminderPromo(null);
+                }}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-semibold text-gray-600 bg-gray-100 hover:bg-gray-200"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSavePhone}
+                disabled={phoneInput.trim().length < 10}
+                className="flex-1 px-4 py-2 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-purple-600 to-indigo-600 shadow-md"
+              >
+                Save &amp; Continue
+              </button>
             </div>
           </div>
         </div>
@@ -1016,7 +1626,6 @@ export default function UpcomingPage() {
         isOpen={isAuthModalOpen}
         onClose={() => {
           setIsAuthModalOpen(false);
-          setPendingAction(null);
         }}
         onLogin={login}
         onRegister={register}
@@ -1026,5 +1635,17 @@ export default function UpcomingPage() {
 }
 
 function CheckSmall() {
-  return <svg className="w-3 h-3 ml-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>;
+  return (
+    <svg
+      className="w-3 h-3 ml-0.5"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+  );
 }
