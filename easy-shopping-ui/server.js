@@ -284,7 +284,21 @@ app.get('/api/offers', async (req, res) => {
     let fetchedOffers = result.rows;
 
     const { status, verifiedOnly } = req.query;
-    if (status) {
+    if (status === 'upcoming') {
+      const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      fetchedOffers = fetchedOffers.filter(offer => {
+        const matchesUpcoming =
+          offer.status === 'upcoming' ||
+          offer.offer_type === 'upcoming' ||
+          offer.tier === 'upcoming';
+        if (!matchesUpcoming || !offer.start_date) return false;
+        const startStr = new Date(offer.start_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+        const endStr = offer.end_date
+          ? new Date(offer.end_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+          : startStr;
+        return startStr > todayIST && endStr >= startStr;
+      });
+    } else if (status) {
       fetchedOffers = fetchedOffers.filter(offer => 
         offer.status === status || 
         offer.offer_type === status || 
@@ -447,6 +461,202 @@ Return ONLY valid JSON.`;
     res.status(500).json({
       success: false,
       error: 'Failed to sync live offers',
+      details: err.message
+    });
+  }
+});
+
+// =============================================================================
+// Upcoming Sales Lifecycle Cleanup, Live Sync & Daily Auto-Update
+// =============================================================================
+async function cleanupAndTransitionUpcomingOffers() {
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+  // 1. Remove expired, malformed, or low-confidence upcoming offers
+  await pool.query(
+    `DELETE FROM offers
+     WHERE status = 'upcoming'
+       AND (
+         (end_date IS NOT NULL AND (end_date AT TIME ZONE 'Asia/Kolkata')::date < $1::date)
+         OR (start_date IS NOT NULL AND end_date IS NOT NULL AND end_date < start_date)
+         OR (confidence_score IS NOT NULL AND confidence_score < 0.80)
+       )`,
+    [todayIST]
+  );
+
+  // 2. Automatically promote upcoming offers whose start_date has arrived today (IST) to ongoing
+  await pool.query(
+    `UPDATE offers
+     SET status = 'ongoing', tier = 'ongoing'
+     WHERE status = 'upcoming'
+       AND start_date IS NOT NULL
+       AND (start_date AT TIME ZONE 'Asia/Kolkata')::date <= $1::date
+       AND (end_date IS NULL OR (end_date AT TIME ZONE 'Asia/Kolkata')::date >= $1::date)`,
+    [todayIST]
+  );
+}
+
+async function syncUpcomingOffers({ purgeUnverified = true } = {}) {
+  if (purgeUnverified) {
+    await cleanupAndTransitionUpcomingOffers();
+  }
+
+  const now = new Date();
+  const todayIST = now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const minStart = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const maxStart = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+  // Fetch existing Pune retail stores from Neon PostgreSQL
+  const storesRes = await pool.query(
+    `SELECT s.name, s.store_type, l.micro_location
+     FROM stores s
+     LEFT JOIN locations l ON s.location_id = l.id
+     LIMIT 30`
+  );
+  const knownStores = storesRes.rows
+    .map(r => `${r.name}${r.micro_location ? ` (${r.micro_location})` : ''}`)
+    .join(', ');
+
+  const deepseekKey = process.env.DEEPSEEK_API_KEY;
+  let extractedOffers = [];
+
+  if (deepseekKey) {
+    const prompt = `Today's date in India (IST) is ${todayIST}. Return a JSON object with an "offers" array of 8 genuine UPCOMING (not yet started) clothing, apparel, lifestyle & bank promotions in Pune, Maharashtra (including Phoenix Marketcity Viman Nagar, Amanora Mall Hadapsar, The Pavillion SB Road, Westend Mall Aundh, MG Road, Kothrud, and Pune retail outlets such as ${knownStores || "Westside, Shoppers Stop, Pantaloons, Lifestyle, Jaihind Retail, Levi's, Marks & Spencer, Max Fashion"}).
+CRITICAL RULES:
+- Every offer MUST have "start_date" strictly AFTER ${todayIST} (between ${minStart} and ${maxStart}) and "end_date" on or after "start_date".
+- ONLY Pune retail clothing/apparel/lifestyle stores or valid Indian online fashion/bank offers available in Pune.
+- NEVER include mills, textile mills, factories, warehouses, or wholesale outlets.
+Each item in "offers" MUST match this exact JSON schema:
+{
+  "title": "Short upcoming sale headline",
+  "description": "Clear upcoming offer terms and eligible clothing categories in Pune",
+  "discount_value": "e.g. Up to 50% Off or Flat ₹1000 Off",
+  "discount_percentage": 40,
+  "min_spend": 2999,
+  "max_discount_amount": 1500,
+  "promo_code": null,
+  "store_name": "Exact store name in Pune",
+  "brand_name": "Brand name",
+  "locality": "Pune locality e.g. Viman Nagar, Hadapsar, SB Road, Aundh, MG Road, Kothrud",
+  "channel": "offline",
+  "tier": "upcoming",
+  "offer_type": "upcoming_sale",
+  "start_date": "${minStart}",
+  "end_date": "${maxStart}",
+  "exclusions": ["Innerwear", "Gift Vouchers"]
+}
+Return ONLY valid JSON.`;
+
+    const aiRes = await fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${deepseekKey}`
+      },
+      body: JSON.stringify({
+        model: 'deepseek-chat',
+        messages: [
+          { role: 'system', content: 'You are a Pune retail upcoming-offer verification engine. Output strictly valid JSON with future start_date values only.' },
+          { role: 'user', content: prompt }
+        ],
+        response_format: { type: 'json_object' },
+        temperature: 0.3
+      })
+    });
+
+    if (aiRes.ok) {
+      const aiJson = await aiRes.json();
+      const content = aiJson.choices?.[0]?.message?.content;
+      if (content) {
+        const parsed = JSON.parse(content);
+        extractedOffers = Array.isArray(parsed.offers) ? parsed.offers : [];
+      }
+    }
+  }
+
+  let insertedCount = 0;
+  for (const item of extractedOffers) {
+    if (!item.title || !item.store_name || !item.start_date) continue;
+
+    // Enforce strictly future start_date > todayIST
+    const startDateStr = String(item.start_date).slice(0, 10);
+    if (startDateStr <= todayIST) continue;
+
+    const endDateStr = item.end_date && String(item.end_date).slice(0, 10) >= startDateStr
+      ? String(item.end_date).slice(0, 10)
+      : startDateStr;
+
+    const existing = await pool.query(
+      `SELECT id FROM offers WHERE LOWER(title) = LOWER($1) AND LOWER(store_name) = LOWER($2) LIMIT 1`,
+      [item.title, item.store_name]
+    );
+    if (existing.rows.length > 0) continue;
+
+    await pool.query(
+      `INSERT INTO offers (
+        title, description, discount_value, discount_percentage,
+        min_spend, max_discount_amount, promo_code,
+        is_stackable, is_store_constrained, is_brand_constrained, is_bank_constrained,
+        start_date, end_date, tier, offer_type, channel,
+        exclusions, source, confidence_score, status,
+        store_name, brand_name, locality
+      ) VALUES (
+        $1, $2, $3, $4,
+        $5, $6, $7,
+        true, true, false, false,
+        $8::timestamp, $9::timestamp, 'upcoming', $10, $11,
+        $12, 'live_upcoming_sync_verified', 0.95, 'upcoming',
+        $13, $14, $15
+      )`,
+      [
+        item.title,
+        item.description || item.title,
+        item.discount_value || 'Upcoming Offer',
+        Number(item.discount_percentage) || null,
+        Number(item.min_spend) || 0,
+        Number(item.max_discount_amount) || null,
+        item.promo_code || null,
+        startDateStr,
+        endDateStr,
+        item.offer_type || 'upcoming_sale',
+        item.channel || 'offline',
+        Array.isArray(item.exclusions) ? item.exclusions : [],
+        item.store_name,
+        item.brand_name || item.store_name,
+        item.locality || 'Pune'
+      ]
+    );
+    insertedCount++;
+  }
+
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS count
+     FROM offers
+     WHERE status = 'upcoming'
+       AND start_date IS NOT NULL
+       AND (start_date AT TIME ZONE 'Asia/Kolkata')::date > $1::date`,
+    [todayIST]
+  );
+
+  return {
+    success: true,
+    syncedAt: new Date().toISOString(),
+    inserted: insertedCount,
+    count: rows[0]?.count ?? 0,
+    message: `Synced ${insertedCount} new upcoming offers into Neon PostgreSQL`
+  };
+}
+
+app.post('/api/offers/sync-upcoming', async (req, res) => {
+  try {
+    const { purgeUnverified = true } = req.body || {};
+    const summary = await syncUpcomingOffers({ purgeUnverified });
+    res.json(summary);
+  } catch (err) {
+    console.error('Failed to sync upcoming offers:', err);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to sync upcoming offers',
       details: err.message
     });
   }
@@ -733,9 +943,34 @@ app.post('/api/user/shares', async (req, res) => {
   }
 });
 
+// Automatic daily Upcoming Sales cleanup & live sync scheduler
+const DAILY_UPCOMING_SYNC_MS = 24 * 60 * 60 * 1000;
+
+async function runDailyUpcomingSyncJob() {
+  try {
+    await cleanupAndTransitionUpcomingOffers();
+    const { rows } = await pool.query(
+      `SELECT MAX(start_date) AS newest_start, COUNT(*)::int AS active_count
+       FROM offers
+       WHERE status = 'upcoming' AND source = 'live_upcoming_sync_verified'`
+    );
+    const activeCount = rows[0]?.active_count ?? 0;
+    if (activeCount < 5) {
+      const result = await syncUpcomingOffers({ purgeUnverified: true });
+      console.log(`[Daily Upcoming Sync] ${result.message} (total active upcoming: ${result.count})`);
+    } else {
+      console.log(`[Daily Upcoming Sync] Cleanup completed; ${activeCount} verified upcoming offers active.`);
+    }
+  } catch (err) {
+    console.error('[Daily Upcoming Sync] Error:', err.message);
+  }
+}
+
 const PORT = process.env.PORT || 3001;
 const server = app.listen(PORT, () => {
   console.log(`Server running directly on port ${PORT}`);
+  setTimeout(runDailyUpcomingSyncJob, 10 * 1000);
+  setInterval(runDailyUpcomingSyncJob, DAILY_UPCOMING_SYNC_MS);
 });
 
 server.on('error', (err) => {

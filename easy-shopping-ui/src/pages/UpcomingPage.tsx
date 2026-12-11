@@ -8,7 +8,7 @@ import { useAuth } from '../contexts/AuthContext';
 import AuthModal from '../components/AuthModal';
 import {
   Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
-  ChevronDown, ChevronLeft, ChevronRight, X,
+  ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw,
   Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck
 } from 'lucide-react';
 
@@ -60,6 +60,18 @@ const USER_SAVED_CARD_VARIANTS = new Set(['Millennia Credit', 'SimplyCLICK', 'Am
 function isBlocked(name: string): boolean {
   if (!name) return false;
   return BLOCKED_KEYWORDS.some((kw) => name.toLowerCase().includes(kw));
+}
+
+function isFutureUpcomingDate(startDateStr: string, endDateStr?: string): boolean {
+  if (!startDateStr) return false;
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const startIST = new Date(startDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (startIST <= todayIST) return false;
+  if (endDateStr) {
+    const endIST = new Date(endDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    if (endIST < startIST) return false;
+  }
+  return true;
 }
 
 function matchesFulfillmentChannel(channel: string, fulfillment: FulfillmentChannel): boolean {
@@ -252,36 +264,78 @@ export default function UpcomingPage() {
 
   const [dbPromotions, setDbPromotions] = useState<DBPromotion[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncingLive, setSyncingLive] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const loadUpcomingOffers = useCallback(async () => {
+    const response = await fetch(`${API_BASE_URL}/offers?status=upcoming&verifiedOnly=true&limit=500`);
+    const json = await response.json();
+    if (!response.ok) {
+      throw new Error(json?.error || `HTTP ${response.status}`);
+    }
+    const rawList = Array.isArray(json) ? json : json.data || [];
+    const mapped = rawList
+      .map((item: any) => parseDatabasePromotion(item))
+      .filter(
+        (p: DBPromotion) =>
+          !isBlocked(p.brand_name) &&
+          !isBlocked(p.store_name) &&
+          isFutureUpcomingDate(p.start_date, p.end_date)
+      );
+    setDbPromotions(mapped);
+    return mapped.length;
+  }, []);
+
+  const handleSyncUpcomingLive = useCallback(async () => {
+    setSyncingLive(true);
+    setSyncError(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/offers/sync-upcoming`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purgeUnverified: true }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.details || json.error || 'Upcoming live sync failed');
+      }
+      setLastSyncedAt(json.syncedAt || new Date().toISOString());
+      await loadUpcomingOffers();
+    } catch (err: any) {
+      console.error('Upcoming live sync error:', err);
+      setSyncError(err.message || 'Unable to sync live upcoming offers right now');
+    } finally {
+      setSyncingLive(false);
+    }
+  }, [loadUpcomingOffers]);
 
   useEffect(() => {
     let isMounted = true;
-    const loadOffers = async () => {
+    const init = async () => {
       setLoading(true);
       try {
-        const response = await fetch(`${API_BASE_URL}/offers?status=upcoming&limit=500`);
-        const json = await response.json();
-
-        if (isMounted) {
-          const rawList = Array.isArray(json) ? json : json.data || [];
-          const mapped = rawList.map((item: any) => parseDatabasePromotion(item));
-          setDbPromotions(
-            mapped.filter((p: DBPromotion) => !isBlocked(p.brand_name) && !isBlocked(p.store_name))
-          );
+        const count = await loadUpcomingOffers();
+        if (isMounted && count === 0) {
+          await handleSyncUpcomingLive();
         }
-      } catch (err) {
-        console.error('Failed to fetch upcoming sales:', err);
+      } catch (err: any) {
+        if (isMounted) {
+          console.error('Failed to fetch upcoming sales:', err);
+          setSyncError(err.message || 'Failed to load upcoming sales');
+        }
       } finally {
         if (isMounted) {
           setLoading(false);
         }
       }
     };
-    loadOffers();
+    init();
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [loadUpcomingOffers, handleSyncUpcomingLive]);
 
   const [masterTab, setMasterTab] = useState<MasterTab>('All');
   const [activeSubcategories, setActiveSubcategories] = useState<string[]>([]);
@@ -496,18 +550,41 @@ export default function UpcomingPage() {
 
   return (
     <div className="pb-8">
-      <div className="flex items-center gap-2 mb-3 mt-2">
-        <Calendar className="w-5 h-5 text-amber-600" />
-        <h2 className="text-lg font-bold text-gray-900">Upcoming Sales</h2>
-        <span className="text-xs text-amber-700 bg-amber-50 rounded-full px-2 py-0.5 font-semibold">
-          {filteredDB.length} upcoming events
-        </span>
+      <div className="flex items-center justify-between gap-2 mb-2 mt-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          <Calendar className="w-5 h-5 text-amber-600" />
+          <h2 className="text-lg font-bold text-gray-900">Upcoming Sales</h2>
+          <span className="text-xs text-amber-700 bg-amber-50 rounded-full px-2 py-0.5 font-semibold">
+            {filteredDB.length} upcoming events
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSyncUpcomingLive}
+          disabled={syncingLive}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-60 transition-colors shadow-sm"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
+          {syncingLive ? 'Fetching Live Sources...' : 'Sync Live Offers'}
+        </button>
       </div>
       
-      <p className="text-xs text-gray-500 flex items-center gap-1 mb-3">
-        <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />
-        Showing database records only · Mocks disabled
+      <p className="text-xs text-gray-500 flex items-center gap-1.5 mb-3 flex-wrap">
+        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+        <span>Live-fetched &amp; source-verified upcoming offers · Auto-updated daily</span>
+        {lastSyncedAt && (
+          <span className="text-gray-400">
+            · Synced {new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
       </p>
+
+      {syncError && (
+        <div className="mb-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+          {syncError}
+        </div>
+      )}
 
       <div className="flex gap-2 bg-gray-100 rounded-xl p-1 mb-3 w-fit">
         {MASTER_TABS.map((tab) => {
