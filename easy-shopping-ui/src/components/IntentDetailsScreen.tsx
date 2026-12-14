@@ -1,6 +1,11 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useAppStore, type IntentFilters } from '../store/appStore';
+import { CLOTHING_TYPES_BY_CATEGORY } from '../utils/offerFilters';
 import { X, Search, Tag } from 'lucide-react';
+
+// Re-export so any component importing CLOTHING_TYPES_BY_CATEGORY from
+// IntentDetailsScreen (such as the header Types modal) stays 100% synced.
+export { CLOTHING_TYPES_BY_CATEGORY };
 
 // =============================================================================
 // IntentDetailsScreen — Screen 3: Refine Your Search
@@ -12,12 +17,6 @@ import { X, Search, Tag } from 'lucide-react';
 // - Per-category isolated state: { men: [...], women: [...], kids: [...] }
 // - Budget: manual number input
 // - Footer: Previous / Next button row with cross-page validation
-// =============================================================================
-
-// ── NavigationRow — Reusable top / bottom navigation bar ─────────────────
-//     Previous (left), Skip for now (center), Next (right)
-//     Uses CSS Grid grid-cols-3 for perfect centering regardless of button widths.
-//     Compact variant for the top row; full size for the bottom row.
 // =============================================================================
 
 interface NavigationRowProps {
@@ -76,52 +75,6 @@ function NavigationRow({
   );
 }
 
-// ── Clothing types keyed by category (comprehensive, category-specific) ──
-export const CLOTHING_TYPES_BY_CATEGORY: Record<string, string[]> = {
-  Men: [
-    'T-Shirts',
-    'Casual Shirts',
-    'Formal Shirts',
-    'Jeans',
-    'Trousers',
-    'Suits',
-    'Blazers',
-    'Shorts',
-    'Track Pants',
-    'Activewear',
-    'Kurta Sets',
-    'Ethnic Wear',
-    'Innerwear',
-  ],
-  Women: [
-    'Tops',
-    'T-Shirts',
-    'Dresses',
-    'Kurtas & Kurtis',
-    'Sarees',
-    'Jeans',
-    'Trousers',
-    'Skirts',
-    'Leggings & Jeggings',
-    'Activewear',
-    'Sleepwear',
-    'Lingerie',
-  ],
-  Kids: [
-    'Frocks & Dresses',
-    'Rompers & Onesies',
-    'T-Shirts',
-    'Shirts',
-    'Jeans',
-    'Shorts',
-    'Track Pants',
-    'Night Suits',
-    'Ethnic Wear',
-    'Sweaters',
-    'Bodysuits',
-  ],
-};
-
 // Standard category tab order
 const CATEGORIES = ['Men', 'Women', 'Kids'] as const;
 type Category = (typeof CATEGORIES)[number];
@@ -167,11 +120,27 @@ export default function IntentDetailsScreen({
   const selectedStoreIds = useAppStore((s) => s.selectedStoreIds);
   const selectedOnlineIds = useAppStore((s) => s.selectedOnlineIds);
 
-  // ── Single active category (exclusive, not multi-select) ───────────────
-  const [activeCategory, setActiveCategory] = useState<Category | null>(null);
+  // ── Restore initial category & per-category selections from store ────
+  const [activeCategory, setActiveCategory] = useState<Category | null>(() => {
+    if (intentFilters.applied && intentFilters.categories.length > 0) {
+      const first = intentFilters.categories[0];
+      if (first === 'Men' || first === 'Women' || first === 'Kids') {
+        return first;
+      }
+    }
+    return null;
+  });
 
-  // ── Per-category isolated selected clothing types ──────────────────────
-  const [selectedItems, setSelectedItems] = useState<SelectedItemsByCategory>(EMPTY_SELECTION);
+  const [selectedItems, setSelectedItems] = useState<SelectedItemsByCategory>(() => {
+    if (intentFilters.applied && intentFilters.clothingTypesByCategory) {
+      return {
+        men: [...(intentFilters.clothingTypesByCategory.men || [])],
+        women: [...(intentFilters.clothingTypesByCategory.women || [])],
+        kids: [...(intentFilters.clothingTypesByCategory.kids || [])],
+      };
+    }
+    return EMPTY_SELECTION;
+  });
 
   const [budget, setBudget] = useState<number | ''>(
     intentFilters.budget ?? '',
@@ -201,7 +170,6 @@ export default function IntentDetailsScreen({
 
     const types = CLOTHING_TYPES_BY_CATEGORY[activeCategory] ?? [];
 
-    // Apply local clothing search filter
     const query = clothingSearch.toLowerCase().trim();
     if (query) {
       return types.filter((ct: string) => ct.toLowerCase().includes(query));
@@ -294,6 +262,11 @@ export default function IntentDetailsScreen({
       clothingTypes.push(...selectedItems.kids);
     }
 
+    // If user selected a category tab without ticking specific pills, preserve that category
+    if (categories.length === 0 && activeCategory !== null) {
+      categories.push(activeCategory);
+    }
+
     return {
       categories,
       clothingTypes,
@@ -305,7 +278,7 @@ export default function IntentDetailsScreen({
       budget: budget === '' ? null : budget,
       applied: true,
     };
-  }, [selectedItems, budget]);
+  }, [selectedItems, activeCategory, budget]);
 
   // ── Validation: user must select on Page 2 OR Page 3 ───────────────────
   const handleNext = useCallback(() => {
@@ -315,7 +288,6 @@ export default function IntentDetailsScreen({
   }, [deriveIntentFilters, setIntentFilters, onApply]);
 
   const handleSkip = useCallback(() => {
-    // Block Skip only if nothing was selected on Page 2 AND nothing on Page 3
     if (skippedPage2 && !hasClothingSelection) {
       alert(
         'You must select at least one Store or one Clothing Type before you can proceed.',
@@ -437,17 +409,14 @@ export default function IntentDetailsScreen({
               )}
             </h3>
 
-            {/* If no category is selected, show a hint */}
             {activeCategory === null && (
               <p className="text-sm text-gray-400 py-4">
                 Select a category above to browse clothing types.
               </p>
             )}
 
-            {/* Only render clothing types when a category is active */}
             {activeCategory !== null && (
               <>
-                {/* Local clothing type search bar */}
                 <div className="relative mb-4 max-w-md">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
                   <input
@@ -468,7 +437,6 @@ export default function IntentDetailsScreen({
                   )}
                 </div>
 
-                {/* Select All / Deselect All toggle */}
                 <div className="mb-3">
                   <button
                     type="button"
@@ -479,7 +447,6 @@ export default function IntentDetailsScreen({
                   </button>
                 </div>
 
-                {/* Pill buttons for the active category only */}
                 <div className="flex flex-wrap gap-2.5 sm:gap-3">
                   {availableClothingTypes.length > 0 ? (
                     availableClothingTypes.map((ct) => {

@@ -1,6 +1,7 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { X, Store, Shirt, Search, Check, Package, Home, Globe, Building } from 'lucide-react';
 import { useAppStore, type IntentFilters } from '../store/appStore';
+import { CLOTHING_TYPES_BY_CATEGORY } from '../utils/offerFilters';
 import { ALL_ONLINE_MERCHANTS } from '../data/onlineMerchants';
 import AlphabetFilter from './AlphabetFilter';
 
@@ -21,7 +22,6 @@ import AlphabetFilter from './AlphabetFilter';
 //   - Strict data rule: Jaihind Retail ONLY, no Jaihind Mill
 // =============================================================================
 
-// ── Color palette for store/merchant initials ───────────────────────────────
 const BRAND_COLORS = [
   '#6b21a8', '#059669', '#4f46e5', '#ca8a04', '#db2777', '#ea580c',
   '#d92d2a', '#0284c7', '#d97706', '#0d9488', '#2563eb', '#e11d48',
@@ -46,14 +46,8 @@ function getInitials(name: string): string {
     .toUpperCase();
 }
 
-// =============================================================================
-// StoreTab type — three-channel tab for consistent omnichannel UX
-// =============================================================================
 type StoreTab = 'offline' | 'online' | 'brands';
 
-// =============================================================================
-// Brand definitions for the Brands tab
-// =============================================================================
 interface OmnichannelBrand {
   id: string;
   name: string;
@@ -65,13 +59,8 @@ const OMNICHANNEL_BRANDS: OmnichannelBrand[] = [
   { id: 'brand-omn-002', name: 'Westside', type: 'omnichannel' },
 ];
 
-// =============================================================================
-// StoreModeContent — Stores tab with 3-tab (Offline / Online / Brands),
-// compact search, A-Z alphabetical filter, and card grid
-// =============================================================================
 interface StoreModeContentProps {
-  //stores: import('../data/mockData').Store[];
-   stores: any[];
+  stores: any[];
   selectedStoreIds: string[];
   onToggleStore: (id: string) => void;
   searchQuery: string;
@@ -129,7 +118,6 @@ function StoreModeContent({
       }
       return result.sort((a, b) => a.name.localeCompare(b.name));
     } else {
-      // Brands tab: show omnichannel brands
       let result: Array<{ id: string; name: string; type: string }> = [...OMNICHANNEL_BRANDS];
       if (selectedLetter !== 'All') {
         result = result.filter(
@@ -143,19 +131,16 @@ function StoreModeContent({
     }
   }, [tab, apparelStores, selectedLetter, searchQuery]);
 
-  // ── Reset letter + search when switching tabs ────────────────────────
   const handleTabChange = (newTab: StoreTab) => {
     setTab(newTab);
     setSelectedLetter('All');
     setSearchQuery('');
   };
 
-  // ── Counts for display ───────────────────────────────────────────────
   const offlineCount = apparelStores.length;
   const onlineCount = ALL_ONLINE_MERCHANTS.length;
   const brandsCount = OMNICHANNEL_BRANDS.length;
 
-  // ── Section label helper ─────────────────────────────────────────────
   function getSectionLabel(): string {
     if (searchQuery) return 'Search Results';
     if (selectedLetter !== 'All') return 'Items starting with "' + selectedLetter + '"';
@@ -242,7 +227,7 @@ function StoreModeContent({
         )}
       </div>
 
-      {/* ── A-Z Alphabetical Filter (both tabs) ────────────────────────── */}
+      {/* ── A-Z Alphabetical Filter ───────────────────────────────────── */}
       <AlphabetFilter selectedLetter={selectedLetter} onSelect={setSelectedLetter} />
 
       {/* ── Section Label ─────────────────────────────────────────────── */}
@@ -262,7 +247,6 @@ function StoreModeContent({
             const id = item.id;
             const isSelected = selectedStoreIds.includes(id);
 
-            // Determine if item is a store (has locality), online merchant, or brand
             const isStore = 'locality' in item && !('type' in item && (item as any).type === 'omnichannel');
             const isOmnichannelBrand = 'type' in item && (item as any).type === 'omnichannel';
 
@@ -350,54 +334,7 @@ interface FilterModalProps {
   mode: FilterModalMode;
 }
 
-// ── Clothing types BY CATEGORY — EXACT match with Page 3 ─────────────────
-//     Must be identical to CLOTHING_TYPES_BY_CATEGORY in IntentDetailsScreen.tsx
-const CLOTHING_TYPES_BY_CATEGORY: Record<string, string[]> = {
-  Men: [
-    'T-Shirts',
-    'Casual Shirts',
-    'Formal Shirts',
-    'Jeans',
-    'Trousers',
-    'Suits',
-    'Blazers',
-    'Shorts',
-    'Track Pants',
-    'Activewear',
-    'Kurta Sets',
-    'Ethnic Wear',
-    'Innerwear',
-  ],
-  Women: [
-    'Tops',
-    'T-Shirts',
-    'Dresses',
-    'Kurtas & Kurtis',
-    'Sarees',
-    'Jeans',
-    'Trousers',
-    'Skirts',
-    'Leggings & Jeggings',
-    'Activewear',
-    'Sleepwear',
-    'Lingerie',
-  ],
-  Kids: [
-    'Frocks & Dresses',
-    'Rompers & Onesies',
-    'T-Shirts',
-    'Shirts',
-    'Jeans',
-    'Shorts',
-    'Track Pants',
-    'Night Suits',
-    'Ethnic Wear',
-    'Sweaters',
-    'Bodysuits',
-  ],
-};
-
-// ── Category tabs (same order and type as Page 3) ────────────────────────
+// ── Category tabs (same order and type as Page 3 & offerFilters.ts) ──────
 type ModalCategory = 'Men' | 'Women' | 'Kids';
 const CATEGORY_TABS: ModalCategory[] = ['Men', 'Women', 'Kids'];
 
@@ -409,14 +346,12 @@ const CATEGORY_KEY_MAP: Record<ModalCategory, keyof IntentFilters['clothingTypes
 };
 
 export default function FilterModal({ isOpen, onClose, mode }: FilterModalProps) {
-  // ── Read current state directly from Zustand (no draft) ──────────────
   const stores = useAppStore((s) => s.stores);
   const selectedStoreIds = useAppStore((s) => s.selectedStoreIds);
   const setSelectedStoreIds = useAppStore((s) => s.setSelectedStoreIds);
   const intentFilters = useAppStore((s) => s.intentFilters);
   const setIntentFilters = useAppStore((s) => s.setIntentFilters);
 
-  // ── Local search state for filtering the visible list ────────────────
   const [searchQuery, setSearchQuery] = useState('');
 
   // ── Active category tab for Type Mode ────────────────────────────────
@@ -429,6 +364,16 @@ export default function FilterModal({ isOpen, onClose, mode }: FilterModalProps)
     }
     return 'Men';
   });
+
+  // Sync active tab when modal opens if user selected a category earlier
+  useEffect(() => {
+    if (isOpen && intentFilters.categories.length > 0) {
+      const firstCat = intentFilters.categories[0];
+      if (firstCat === 'Men' || firstCat === 'Women' || firstCat === 'Kids') {
+        setActiveModalCategory(firstCat);
+      }
+    }
+  }, [isOpen, intentFilters.categories]);
 
   // ── Filter clothing types by search query WITHIN the active category ─
   const filteredTypesForActiveCategory = useMemo(() => {
@@ -503,13 +448,11 @@ export default function FilterModal({ isOpen, onClose, mode }: FilterModalProps)
     [intentFilters, setIntentFilters],
   );
 
-  // ── Reset local search when modal closes ────────────────
   const handleClose = useCallback(() => {
     setSearchQuery('');
     onClose();
   }, [onClose]);
 
-  // ── Check if a clothing type is selected WITHIN a specific category ───
   const isTypeSelected = useCallback(
     (ct: string, category: ModalCategory) => {
       const categoryKey = CATEGORY_KEY_MAP[category];
@@ -564,195 +507,189 @@ export default function FilterModal({ isOpen, onClose, mode }: FilterModalProps)
             />
           ) : (
             <>
-            {/* ═══════════════════════════════════════════════════════════════
-                TYPE MODE — EXACT 1:1 MATCH WITH PAGE 3 (IntentDetailsScreen)
-                ═══════════════════════════════════════════════════════════════ */}
-
-            {/* ── SECTION: Category ───────────────────────────────────── */}
-            <div className="mb-8">
-              <h3 className="text-sm font-semibold text-gray-900 mb-3">
-                Category
-              </h3>
-              <div className="flex justify-start gap-2 overflow-visible">
-                {CATEGORY_TABS.map((cat) => {
-                  const isActive = activeModalCategory === cat;
-                  const selectedCount = selectedCountByCategory[cat] ?? 0;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        setActiveModalCategory(cat);
-                        setSearchQuery('');
-                      }}
-                      className={`
-                        flex-1 sm:flex-none w-full sm:w-[130px] max-w-[140px] py-2.5 px-4
-                        rounded-xl text-sm font-semibold border-2 transition-all duration-200
-                        relative
-                        ${
-                          isActive
-                            ? 'bg-fuchsia-50 border-fuchsia-400 text-fuchsia-700 shadow-sm shadow-fuchsia-200/40'
-                            : 'bg-gray-50 border-gray-200 text-gray-500 hover:border-gray-300 hover:bg-gray-100'
-                        }
-                      `}
-                    >
-                      {cat}
-                      {selectedCount > 0 && (
-                        <span
-                          className={`absolute -top-2 -right-2 min-w-[20px] h-[20px] rounded-full text-[10px] font-bold flex items-center justify-center shadow-sm px-1 ${
-                            isActive
-                              ? 'bg-fuchsia-500 text-white'
-                              : 'bg-amber-400 text-fuchsia-900'
-                          }`}
-                        >
-                          {selectedCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* ── SECTION: Clothing Type ──────────────────────────────── */}
-            <div className="mb-6">
-              <h3 className="text-sm font-semibold text-gray-900 mb-3">
-                Clothing Type
-                <span className="ml-1 text-fuchsia-600">
-                  — {activeModalCategory}
-                  <span className="text-xs font-normal text-gray-400 ml-1">
-                    ({filteredTypesForActiveCategory.length} available)
-                  </span>
-                </span>
-              </h3>
-
-              {/* Local clothing type search bar */}
-              <div className="relative mb-4 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={`Search ${activeModalCategory.toLowerCase()}'s clothing types...`}
-                  className="w-full pl-9 pr-9 py-2 rounded-xl border border-gray-200 bg-white text-sm text-gray-700 placeholder-gray-400 outline-none transition-all duration-300 focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-100"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-
-              {/* Pill buttons for the active category only */}
-              <div className="flex flex-wrap gap-2.5 sm:gap-3">
-                {/* ── Select All / Deselect All toggle ────────────────── */}
-                {filteredTypesForActiveCategory.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
-                      const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
-                      const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
-                      const allSelected = allTypes.every((ct) => currentlySelected.includes(ct));
-
-                      // Single batched state update — all types flip at once,
-                      // eliminating the staggered one-by-one visual re-renders.
-                      const currentByCategory = intentFilters.clothingTypesByCategory;
-                      const newByCategory = {
-                        ...currentByCategory,
-                        [categoryKey]: allSelected ? [] : allTypes,
-                      };
-
-                      const newClothingTypes = [
-                        ...newByCategory.men,
-                        ...newByCategory.women,
-                        ...newByCategory.kids,
-                      ];
-
-                      const newCategories: string[] = [];
-                      if (newByCategory.men.length > 0) newCategories.push('Men');
-                      if (newByCategory.women.length > 0) newCategories.push('Women');
-                      if (newByCategory.kids.length > 0) newCategories.push('Kids');
-
-                      setIntentFilters({
-                        ...intentFilters,
-                        categories: newCategories,
-                        clothingTypes: newClothingTypes,
-                        clothingTypesByCategory: newByCategory,
-                        applied:
-                          newCategories.length > 0 ||
-                          newClothingTypes.length > 0 ||
-                          intentFilters.budget !== null,
-                      });
-                    }}
-                    className={(() => {
-                      const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
-                      const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
-                      const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
-                      const allSelected = allTypes.length > 0 && allTypes.every((ct) => currentlySelected.includes(ct));
-                      return `inline-flex items-center px-3.5 py-2 rounded-xl text-[13px] font-bold
-                              border-2 transition-all duration-200 ${
-                                allSelected
-                                  ? 'bg-fuchsia-600 border-fuchsia-600 text-white shadow-md'
-                                  : 'bg-gray-100 border-gray-300 text-gray-700 hover:border-fuchsia-400 hover:bg-fuchsia-50'
-                              }`;
-                    })()}
-                  >
-                    {(() => {
-                      const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
-                      const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
-                      const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
-                      const allSelected = allTypes.length > 0 && allTypes.every((ct) => currentlySelected.includes(ct));
-                      return allSelected ? '✓ Deselect All' : '☐ Select All';
-                    })()}
-                  </button>
-                )}
-                {filteredTypesForActiveCategory.length > 0 ? (
-                  filteredTypesForActiveCategory.map((ct) => {
-                    const selected = isTypeSelected(ct, activeModalCategory);
+              {/* ── SECTION: Category ───────────────────────────────────── */}
+              <div className="mb-8">
+                <h3 className="text-sm font-semibold text-gray-900 mb-3">
+                  Category
+                </h3>
+                <div className="flex justify-start gap-2 overflow-visible">
+                  {CATEGORY_TABS.map((cat) => {
+                    const isActive = activeModalCategory === cat;
+                    const selectedCount = selectedCountByCategory[cat] ?? 0;
                     return (
                       <button
-                        key={ct}
+                        key={cat}
                         type="button"
-                        onClick={() => toggleClothingType(ct, activeModalCategory)}
+                        onClick={() => {
+                          setActiveModalCategory(cat);
+                          setSearchQuery('');
+                        }}
                         className={`
-                          inline-flex items-center px-3.5 py-2 rounded-xl text-[13px] font-medium
-                          border-2 transition-all duration-200
+                          flex-1 sm:flex-none w-full sm:w-[130px] max-w-[140px] py-2.5 px-4
+                          rounded-xl text-sm font-semibold border-2 transition-all duration-200
+                          relative
                           ${
-                            selected
+                            isActive
                               ? 'bg-fuchsia-50 border-fuchsia-400 text-fuchsia-700 shadow-sm shadow-fuchsia-200/40'
                               : 'bg-gray-50 border-gray-200 text-gray-500 hover:border-gray-300 hover:bg-gray-100'
                           }
                         `}
                       >
-                        {ct}
+                        {cat}
+                        {selectedCount > 0 && (
+                          <span
+                            className={`absolute -top-2 -right-2 min-w-[20px] h-[20px] rounded-full text-[10px] font-bold flex items-center justify-center shadow-sm px-1 ${
+                              isActive
+                                ? 'bg-fuchsia-500 text-white'
+                                : 'bg-amber-400 text-fuchsia-900'
+                            }`}
+                          >
+                            {selectedCount}
+                          </span>
+                        )}
                       </button>
                     );
-                  })
-                ) : (
-                  <p className="text-sm text-gray-400 py-4">
-                    No clothing types match "{searchQuery}" in {activeModalCategory}.
-                  </p>
-                )}
+                  })}
+                </div>
               </div>
-            </div>
 
-            {/* ── Global selected count summary ────────────────────────── */}
-            {intentFilters.clothingTypes.length > 0 && (
-              <div className="pt-3 border-t border-gray-100">
-                <p className="text-xs text-gray-500">
-                  <span className="font-semibold text-fuchsia-700">
-                    {intentFilters.clothingTypes.length}
-                  </span>{' '}
-                  type{intentFilters.clothingTypes.length !== 1 ? 's' : ''}{' '}
-                  selected across all categories
-                </p>
+              {/* ── SECTION: Clothing Type ──────────────────────────────── */}
+              <div className="mb-6">
+                <h3 className="text-sm font-semibold text-gray-900 mb-3">
+                  Clothing Type
+                  <span className="ml-1 text-fuchsia-600">
+                    — {activeModalCategory}
+                    <span className="text-xs font-normal text-gray-400 ml-1">
+                      ({filteredTypesForActiveCategory.length} available)
+                    </span>
+                  </span>
+                </h3>
+
+                {/* Local clothing type search bar */}
+                <div className="relative mb-4 max-w-md">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={`Search ${activeModalCategory.toLowerCase()}'s clothing types...`}
+                    className="w-full pl-9 pr-9 py-2 rounded-xl border border-gray-200 bg-white text-sm text-gray-700 placeholder-gray-400 outline-none transition-all duration-300 focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-100"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Pill buttons for the active category only */}
+                <div className="flex flex-wrap gap-2.5 sm:gap-3">
+                  {/* ── Select All / Deselect All toggle ────────────────── */}
+                  {filteredTypesForActiveCategory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
+                        const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
+                        const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
+                        const allSelected = allTypes.every((ct) => currentlySelected.includes(ct));
+
+                        const currentByCategory = intentFilters.clothingTypesByCategory;
+                        const newByCategory = {
+                          ...currentByCategory,
+                          [categoryKey]: allSelected ? [] : allTypes,
+                        };
+
+                        const newClothingTypes = [
+                          ...newByCategory.men,
+                          ...newByCategory.women,
+                          ...newByCategory.kids,
+                        ];
+
+                        const newCategories: string[] = [];
+                        if (newByCategory.men.length > 0) newCategories.push('Men');
+                        if (newByCategory.women.length > 0) newCategories.push('Women');
+                        if (newByCategory.kids.length > 0) newCategories.push('Kids');
+
+                        setIntentFilters({
+                          ...intentFilters,
+                          categories: newCategories,
+                          clothingTypes: newClothingTypes,
+                          clothingTypesByCategory: newByCategory,
+                          applied:
+                            newCategories.length > 0 ||
+                            newClothingTypes.length > 0 ||
+                            intentFilters.budget !== null,
+                        });
+                      }}
+                      className={(() => {
+                        const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
+                        const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
+                        const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
+                        const allSelected = allTypes.length > 0 && allTypes.every((ct) => currentlySelected.includes(ct));
+                        return `inline-flex items-center px-3.5 py-2 rounded-xl text-[13px] font-bold
+                                border-2 transition-all duration-200 ${
+                                  allSelected
+                                    ? 'bg-fuchsia-600 border-fuchsia-600 text-white shadow-md'
+                                    : 'bg-gray-100 border-gray-300 text-gray-700 hover:border-fuchsia-400 hover:bg-fuchsia-50'
+                                }`;
+                      })()}
+                    >
+                      {(() => {
+                        const allTypes = CLOTHING_TYPES_BY_CATEGORY[activeModalCategory] ?? [];
+                        const categoryKey = CATEGORY_KEY_MAP[activeModalCategory];
+                        const currentlySelected = intentFilters.clothingTypesByCategory[categoryKey];
+                        const allSelected = allTypes.length > 0 && allTypes.every((ct) => currentlySelected.includes(ct));
+                        return allSelected ? '✓ Deselect All' : '☐ Select All';
+                      })()}
+                    </button>
+                  )}
+                  {filteredTypesForActiveCategory.length > 0 ? (
+                    filteredTypesForActiveCategory.map((ct) => {
+                      const selected = isTypeSelected(ct, activeModalCategory);
+                      return (
+                        <button
+                          key={ct}
+                          type="button"
+                          onClick={() => toggleClothingType(ct, activeModalCategory)}
+                          className={`
+                            inline-flex items-center px-3.5 py-2 rounded-xl text-[13px] font-medium
+                            border-2 transition-all duration-200
+                            ${
+                              selected
+                                ? 'bg-fuchsia-50 border-fuchsia-400 text-fuchsia-700 shadow-sm shadow-fuchsia-200/40'
+                                : 'bg-gray-50 border-gray-200 text-gray-500 hover:border-gray-300 hover:bg-gray-100'
+                            }
+                          `}
+                        >
+                          {ct}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <p className="text-sm text-gray-400 py-4">
+                      No clothing types match "{searchQuery}" in {activeModalCategory}.
+                    </p>
+                  )}
+                </div>
               </div>
-            )}
+
+              {/* ── Global selected count summary ────────────────────────── */}
+              {intentFilters.clothingTypes.length > 0 && (
+                <div className="pt-3 border-t border-gray-100">
+                  <p className="text-xs text-gray-500">
+                    <span className="font-semibold text-fuchsia-700">
+                      {intentFilters.clothingTypes.length}
+                    </span>{' '}
+                    type{intentFilters.clothingTypes.length !== 1 ? 's' : ''}{' '}
+                    selected across all categories
+                  </p>
+                </div>
+              )}
             </>
           )}
         </div>

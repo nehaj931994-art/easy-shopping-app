@@ -7,6 +7,16 @@ import { useAppStore } from '../store/appStore';
 import { useAuth } from '../contexts/AuthContext';
 import AuthModal from '../components/AuthModal';
 import {
+  CLOTHING_TYPES_BY_CATEGORY,
+  extractRealProductSubcategories,
+  inferMasterCategoriesFromOffer,
+  matchesSelectedSubcategories,
+  formatCategoryProductLabels,
+  isUserCard,
+  isBlocked,
+  matchesFulfillmentChannel,
+} from '../utils/offerFilters';
+import {
   Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
   ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw, ExternalLink,
   Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard
@@ -54,15 +64,6 @@ export interface DBPromotion {
   master_categories: string[];
 }
 
-export const CLOTHING_TYPES_BY_CATEGORY: Record<string, string[]> = {
-  Men: ['Shirts', 'T-Shirts', 'Trousers', 'Jeans', 'Formal Wear', 'Activewear', 'Ethnic Wear', 'Jackets & Blazers', 'Winterwear', 'Innerwear'],
-  Women: ['Dresses', 'Tops & Tees', 'Kurtis & Ethnic', 'Sarees', 'Jeans & Jeggings', 'Trousers', 'Activewear', 'Skirts', 'Jackets & Shrugs', 'Innerwear'],
-  Kids: ['T-Shirts & Tops', 'Frocks & Dresses', 'Ethnic Wear', 'Jeans & Pants', 'Shorts', 'Winterwear', 'Sleepwear']
-};
-
-// Whole-word match excludes textile mills (e.g., Jaihind Mill) without blocking "Millennia" cards
-const BLOCKED_REGEX = /\b(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\b/i;
-
 type MasterTab = 'All' | 'Men' | 'Women' | 'Kids';
 type FulfillmentChannel = 'offline' | 'online' | 'brands' | 'banks';
 
@@ -72,19 +73,6 @@ const MASTER_TABS: { key: MasterTab; label: string; icon: string }[] = [
   { key: 'Women', label: 'Women', icon: '👩' },
   { key: 'Kids', label: 'Kids', icon: '👶' },
 ];
-
-const USER_SAVED_CARD_VARIANTS = new Set(['Millennia Credit', 'SimplyCLICK', 'Amazon Pay', 'Regalia', 'Flipkart']);
-
-function isBlocked(name: string): boolean {
-  if (!name) return false;
-  return BLOCKED_REGEX.test(name);
-}
-
-function matchesFulfillmentChannel(channel: string, fulfillment: FulfillmentChannel): boolean {
-  if (fulfillment === 'online') return channel === 'online' || channel === 'both';
-  if (fulfillment === 'offline') return channel === 'offline' || channel === 'both';
-  return true;
-}
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return '';
@@ -126,30 +114,26 @@ function isFutureUpcomingDate(startDateStr?: string | null, endDateStr?: string 
   return true;
 }
 
-function isUserCard(cardType: string, extraText = ''): boolean {
-  const combined = `${cardType} ${extraText}`.toLowerCase();
-  if (!combined.trim()) return false;
-  return Array.from(USER_SAVED_CARD_VARIANTS).some((v) => combined.includes(v.toLowerCase()));
-}
-
 function getSubcategoryIcon(label: string): string {
   const lower = label.toLowerCase();
-  if (lower.includes('shirt') || lower.includes('top') || lower.includes('tee') || lower.includes('polo')) return '👕';
-  if (lower.includes('formal') || lower.includes('blazer') || lower.includes('suit') || lower.includes('blouse')) return '👔';
-  if (lower.includes('jeans') || lower.includes('denim') || lower.includes('pant') || lower.includes('trouser')) return '👖';
-  if (lower.includes('active') || lower.includes('sport') || lower.includes('gym') || lower.includes('track')) return '🏃';
-  if (lower.includes('ethnic') || lower.includes('kurt') || lower.includes('saree') || lower.includes('lehenga')) return '🪡';
-  if (lower.includes('shoe') || lower.includes('footwear') || lower.includes('sneaker') || lower.includes('heel')) return '👟';
-  if (lower.includes('watch') || lower.includes('accessor') || lower.includes('belt') || lower.includes('wallet')) return '⌚';
-  if (lower.includes('jewel') || lower.includes('ring') || lower.includes('necklace') || lower.includes('bracelet')) return '💎';
-  if (lower.includes('dress') || lower.includes('skirt') || lower.includes('gown')) return '👗';
-  if (lower.includes('bag') || lower.includes('purse') || lower.includes('handbag') || lower.includes('backpack')) return '👜';
-  if (lower.includes('kid') || lower.includes('toy') || lower.includes('baby') || lower.includes('child')) return '🧸';
-  if (lower.includes('jacket') || lower.includes('coat') || lower.includes('sweater') || lower.includes('hoodie')) return '🧥';
-  if (lower.includes('innerwear') || lower.includes('lingerie') || lower.includes('under') || lower.includes('sleep')) return '👚';
-  if (lower.includes('winter') || lower.includes('scarf') || lower.includes('glove') || lower.includes('hat')) return '🧣';
-  if (lower.includes('cosmetic') || lower.includes('makeup') || lower.includes('beauty') || lower.includes('skin')) return '💄';
+  if (lower.includes('t-shirt') || lower.includes('top')) return '👕';
+  if (lower.includes('casual shirt')) return '👔';
+  if (lower.includes('formal shirt') || lower.includes('suit') || lower.includes('blazer')) return '🤵';
+  if (lower.includes('shirt')) return '👔';
+  if (lower.includes('jeans') || lower.includes('trouser') || lower.includes('legging')) return '👖';
+  if (lower.includes('track') || lower.includes('active')) return '🏃';
+  if (lower.includes('short')) return '🩳';
+  if (lower.includes('kurta') || lower.includes('kurti') || lower.includes('ethnic') || lower.includes('saree')) return '🪡';
+  if (lower.includes('dress') || lower.includes('frock') || lower.includes('skirt')) return '👗';
+  if (lower.includes('romper') || lower.includes('onesie') || lower.includes('bodysuit')) return '👶';
+  if (lower.includes('sweater')) return '🧥';
+  if (lower.includes('sleep') || lower.includes('night')) return '🛌';
+  if (lower.includes('innerwear') || lower.includes('lingerie')) return '👚';
   return '🏷️';
+}
+
+function normalizeName(name: string): string {
+  return name.replace(/\bLevis\b/gi, "Levi's").trim();
 }
 
 function extractBankDetails(item: any): { bankName: string; cardVariant: string } {
@@ -246,8 +230,12 @@ function parseDatabasePromotion(item: any): DBPromotion {
     else smartFallbackName = title.split(' ').slice(0, 2).join(' ');
   }
 
-  const brandName: string = item.brand_name || brands[0]?.name || stores[0]?.name || smartFallbackName;
-  const storeName: string = item.store_name || stores[0]?.name || brandName || smartFallbackName;
+  const brandName = normalizeName(
+    item.brand_name || brands[0]?.name || stores[0]?.name || smartFallbackName,
+  );
+  const storeName = normalizeName(
+    item.store_name || stores[0]?.name || brandName || smartFallbackName,
+  );
   const locality: string = stores[0]?.locality || stores[0]?.city || item.locality || 'Pune';
 
   const rawChannel = String(item.channel || '').toLowerCase().trim();
@@ -259,15 +247,22 @@ function parseDatabasePromotion(item: any): DBPromotion {
         ? 'both'
         : 'offline';
 
-  const clothingTypes: string[] = Array.from(
-    new Set([
-      ...clothingCategories.map((c: any) => c.sub_category).filter(Boolean),
-      ...(item.sub_category ? [item.sub_category] : []),
-      'Casual Wear',
-    ]),
+  // Extract real product subcategories strictly from DB joins, sub_category, title, and description
+  const clothingTypes = extractRealProductSubcategories(
+    title,
+    cleanDesc,
+    clothingCategories,
+    item.sub_category || '',
   );
 
-  const masterCategories: string[] = ['men', 'women', 'kids'];
+  // Infer exact master categories ('men' | 'women' | 'kids') strictly from offer content
+  const masterCategories = inferMasterCategoriesFromOffer(
+    title,
+    cleanDesc,
+    clothingCategories,
+    item.sub_category || '',
+    clothingTypes,
+  );
 
   const { bankName, cardVariant } = extractBankDetails(item);
 
@@ -310,7 +305,7 @@ function parseDatabasePromotion(item: any): DBPromotion {
       `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} upcoming sale`)}`,
     hasDirectSource: Boolean(directSourceUrl),
     linkVerified,
-    clothing_types: clothingTypes.length > 0 ? clothingTypes : ['Casual Wear'],
+    clothing_types: clothingTypes,
     master_categories: masterCategories,
   };
 }
@@ -511,9 +506,26 @@ export default function UpcomingPage() {
       if (!res.ok || !json.success) {
         throw new Error(json.details || json.error || 'Upcoming live sync failed');
       }
+
       setLastSyncedAt(json.syncedAt || new Date().toISOString());
-      await loadUpcomingOffers();
-      await fetchPromotions();
+
+      // Hydrate directly if backend returns synced offers; otherwise run single fetch
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        const mapped = json.data
+          .map((item: any) => parseDatabasePromotion(item))
+          .filter(
+            (p: DBPromotion) =>
+              !isBlocked(p.brand_name) &&
+              !isBlocked(p.store_name) &&
+              isFutureUpcomingDate(p.start_date, p.end_date),
+          );
+        setFetchedPromotions(mapped);
+      } else {
+        await loadUpcomingOffers();
+      }
+
+      // Refresh global store in the background without blocking UI completion
+      void fetchPromotions();
     } catch (err: any) {
       console.error('Upcoming live sync error:', err);
       setSyncError(err.message || 'Unable to sync live upcoming offers right now');
@@ -566,54 +578,48 @@ export default function UpcomingPage() {
 
   const query = searchQuery.toLowerCase().trim();
 
-  const globalHasMen =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'men');
-  const globalHasWomen =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'women');
-  const globalHasKids =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'kids');
-
-  const CATEGORY_KEYS: Record<string, 'men' | 'women' | 'kids' | null> = {
-    Men: 'men',
-    Women: 'women',
-    Kids: 'kids',
-    All: null,
-  };
-
+  // Always expose all canonical subcategories (Men: 13, Women: 12, Kids: 11) directly on the page
   const dynamicSubcategories = useMemo(() => {
-    const byCat = intentFilters.clothingTypesByCategory;
-    let types: string[];
-
-    if (masterTab === 'All') {
-      types = [
-        ...(CLOTHING_TYPES_BY_CATEGORY.Men || []),
-        ...(CLOTHING_TYPES_BY_CATEGORY.Women || []),
-        ...(CLOTHING_TYPES_BY_CATEGORY.Kids || []),
-      ];
-    } else {
-      const key = CATEGORY_KEYS[masterTab];
-      if (!key) return [];
-      if (intentFilters.applied && byCat[key] && byCat[key].length > 0) {
-        types = byCat[key];
-      } else {
-        types = CLOTHING_TYPES_BY_CATEGORY[masterTab] || [];
-      }
-    }
-
-    if (types.length === 0) return [];
+    if (masterTab === 'All') return [];
+    const types = CLOTHING_TYPES_BY_CATEGORY[masterTab] || [];
     return types.map((label, i) => ({
       id: `dyn-sc-${i}`,
       label,
       icon: getSubcategoryIcon(label),
     }));
-  }, [intentFilters, masterTab]);
-
-  useEffect(() => {
-    setActiveSubcategories([]);
   }, [masterTab]);
+
+  // If user selected a single category in header Types modal / Refine Search, sync masterTab
+  useEffect(() => {
+    if (intentFilters.applied && intentFilters.categories.length === 1) {
+      const cat = intentFilters.categories[0].toLowerCase();
+      if (cat === 'men') setMasterTab('Men');
+      else if (cat === 'women') setMasterTab('Women');
+      else if (cat === 'kids') setMasterTab('Kids');
+    }
+  }, [intentFilters]);
+
+  // Sync activeSubcategories with header Types modal selections when masterTab or intentFilters change
+  useEffect(() => {
+    if (!intentFilters.applied) {
+      setActiveSubcategories([]);
+      return;
+    }
+    if (masterTab === 'All') {
+      setActiveSubcategories(
+        Array.from(
+          new Set([
+            ...(intentFilters.clothingTypesByCategory.men || []),
+            ...(intentFilters.clothingTypesByCategory.women || []),
+            ...(intentFilters.clothingTypesByCategory.kids || []),
+          ]),
+        ),
+      );
+    } else {
+      const key = masterTab.toLowerCase() as 'men' | 'women' | 'kids';
+      setActiveSubcategories(intentFilters.clothingTypesByCategory[key] || []);
+    }
+  }, [masterTab, intentFilters]);
 
   const scrollSubcategories = useCallback((direction: 'left' | 'right') => {
     if (subcatScrollRef.current) {
@@ -624,12 +630,25 @@ export default function UpcomingPage() {
     }
   }, []);
 
+  const getFilteredCardTypes = useCallback(
+    (promos: DBPromotion[]) => {
+      return Array.from(
+        new Set(
+          promos.flatMap((p) =>
+            formatCategoryProductLabels(p, masterTab, activeSubcategories),
+          ),
+        ),
+      );
+    },
+    [masterTab, activeSubcategories],
+  );
+
   const filteredDB = useMemo(() => {
     let result = dbPromotions.filter((p) => isFutureUpcomingDate(p.start_date, p.end_date));
 
     if (query) {
       result = result.filter((p) =>
-        `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality} ${p.bank_name || ''}`
+        `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality} ${p.bank_name || ''} ${p.clothing_types.join(' ')}`
           .toLowerCase()
           .includes(query),
       );
@@ -637,16 +656,26 @@ export default function UpcomingPage() {
 
     result = result.filter((p) => matchesFulfillmentChannel(p.channel, fulfillment));
 
+    // Strict Master Category filter (Men / Women / Kids)
     if (masterTab !== 'All') {
       const lowerTab = masterTab.toLowerCase();
       result = result.filter((p) => p.master_categories.includes(lowerTab));
+    } else if (
+      intentFilters.applied &&
+      intentFilters.categories.length > 0 &&
+      activeSubcategories.length === 0
+    ) {
+      const allowedCats = intentFilters.categories.map((c) => c.toLowerCase());
+      result = result.filter((p) =>
+        p.master_categories.some((mc) => allowedCats.includes(mc)),
+      );
     }
 
+    // Strict Subcategory + Master Category isolation (e.g., Men -> Jeans shows ONLY Men's Jeans)
     if (activeSubcategories.length > 0) {
-      result = result.filter((p) => {
-        const pool = `${p.title} ${p.description} ${p.clothing_types.join(' ')}`.toLowerCase();
-        return activeSubcategories.some((sub) => pool.includes(sub.toLowerCase()));
-      });
+      result = result.filter((p) =>
+        matchesSelectedSubcategories(p, activeSubcategories, masterTab),
+      );
     }
 
     if (microLocationFilters.length > 0) {
@@ -673,6 +702,7 @@ export default function UpcomingPage() {
     query,
     fulfillment,
     masterTab,
+    intentFilters,
     activeSubcategories,
     microLocationFilters,
     brandStoreFilters,
@@ -862,36 +892,28 @@ export default function UpcomingPage() {
         </div>
       )}
 
+      {/* Master Category Tabs (All / Men / Women / Kids) — always clickable directly on page */}
       <div className="flex gap-2 bg-gray-100 rounded-xl p-1 mb-3 w-fit">
-        {MASTER_TABS.map((tab) => {
-          const isDisabled =
-            (tab.key === 'Men' && !globalHasMen) ||
-            (tab.key === 'Women' && !globalHasWomen) ||
-            (tab.key === 'Kids' && !globalHasKids);
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              disabled={isDisabled}
-              onClick={() => {
-                setMasterTab(tab.key);
-                setActiveSubcategories([]);
-              }}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                masterTab === tab.key
-                  ? 'bg-white text-purple-700 shadow-sm'
-                  : isDisabled
-                    ? 'text-gray-300 cursor-not-allowed bg-transparent'
-                    : 'text-gray-500 hover:text-gray-700'
-              }`}
-            >
-              <span>{tab.icon}</span>
-              {tab.label}
-            </button>
-          );
-        })}
+        {MASTER_TABS.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => {
+              setMasterTab(tab.key);
+            }}
+            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              masterTab === tab.key
+                ? 'bg-white text-purple-700 shadow-sm'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <span>{tab.icon}</span>
+            {tab.label}
+          </button>
+        ))}
       </div>
 
+      {/* Subcategory Strip — matches Select Clothing Types popup 1:1 */}
       {masterTab !== 'All' && dynamicSubcategories.length > 0 && (
         <section className="mb-3 max-w-full">
           <div className="flex items-center gap-1">
@@ -1158,6 +1180,11 @@ export default function UpcomingPage() {
                             const isOfferReminder = activeReminders.some(
                               (r) => String(r.id) === String(p.id),
                             );
+                            const catLabels = formatCategoryProductLabels(
+                              p,
+                              masterTab,
+                              activeSubcategories,
+                            );
 
                             return (
                               <div
@@ -1183,6 +1210,7 @@ export default function UpcomingPage() {
                                   )}
                                   <span className="text-gray-500">
                                     Valid on {p.store_name} · {p.locality} · Starts {formatDate(p.start_date)}
+                                    {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
                                   </span>
                                 </div>
 
@@ -1250,7 +1278,7 @@ export default function UpcomingPage() {
                   const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
                     brandName,
                   )}&background=9333ea&color=fff&size=120&bold=true`;
-                  const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
+                  const allTypes = getFilteredCardTypes(promos);
 
                   const isBrandWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
@@ -1272,7 +1300,7 @@ export default function UpcomingPage() {
                         />
                         <div className="flex-1 min-w-0">
                           <h4 className="text-sm font-bold text-gray-900">{brandName}</h4>
-                          <p className="text-[11px] text-gray-600 mt-1">{allTypes.join(', ')}</p>
+                          <p className="text-[11px] text-gray-600 mt-1">{allTypes.join(' · ')}</p>
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -1319,6 +1347,11 @@ export default function UpcomingPage() {
                           const isOfferReminder = activeReminders.some(
                             (r) => String(r.id) === String(p.id),
                           );
+                          const catLabels = formatCategoryProductLabels(
+                            p,
+                            masterTab,
+                            activeSubcategories,
+                          );
 
                           return (
                             <div
@@ -1328,7 +1361,12 @@ export default function UpcomingPage() {
                               <Sparkles className="w-3 h-3 text-purple-500 mt-0.5" />
                               <div className="flex-1 min-w-0">
                                 <p className="text-[11px] font-semibold text-gray-800">{p.title}</p>
-                                <div className="mt-0.5">
+                                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                                  {catLabels.length > 0 && (
+                                    <span className="text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5">
+                                      {catLabels.join(' · ')}
+                                    </span>
+                                  )}
                                   <OfferSourceBadge promo={p} />
                                 </div>
                               </div>
@@ -1404,7 +1442,7 @@ export default function UpcomingPage() {
                     const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
                       storeName,
                     )}&background=9333ea&color=fff&size=120&bold=true`;
-                    const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
+                    const allTypes = getFilteredCardTypes(promos);
 
                     const nonBankOffers = promos.filter((p) => !p.bank_name);
                     const storeOffers = nonBankOffers.length > 0 ? nonBankOffers : promos;
@@ -1442,7 +1480,9 @@ export default function UpcomingPage() {
                                 <span key={i}>
                                   <span
                                     className={
-                                      activeSubcategories.includes(ct)
+                                      activeSubcategories.some((sel) =>
+                                        ct.toLowerCase().includes(sel.toLowerCase()),
+                                      )
                                         ? 'font-bold text-purple-700 bg-purple-50 rounded px-1'
                                         : ''
                                     }
@@ -1500,6 +1540,11 @@ export default function UpcomingPage() {
                               const isOfferReminder = activeReminders.some(
                                 (r) => String(r.id) === String(so.id),
                               );
+                              const catLabels = formatCategoryProductLabels(
+                                so,
+                                masterTab,
+                                activeSubcategories,
+                              );
 
                               return (
                                 <div
@@ -1514,7 +1559,12 @@ export default function UpcomingPage() {
                                     <p className="text-[10px] text-gray-500 line-clamp-2">
                                       {so.description}
                                     </p>
-                                    <div className="mt-0.5">
+                                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                                      {catLabels.length > 0 && (
+                                        <span className="text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5">
+                                          {catLabels.join(' · ')}
+                                        </span>
+                                      )}
                                       <OfferSourceBadge promo={so} />
                                     </div>
                                   </div>

@@ -7,6 +7,16 @@ import { useAppStore } from '../store/appStore';
 import { useAuth } from '../contexts/AuthContext';
 import AuthModal from '../components/AuthModal';
 import {
+  CLOTHING_TYPES_BY_CATEGORY,
+  extractRealProductSubcategories,
+  inferMasterCategoriesFromOffer,
+  matchesSelectedSubcategories,
+  formatCategoryProductLabels,
+  isUserCard,
+  isBlocked,
+  matchesFulfillmentChannel,
+} from '../utils/offerFilters';
+import {
   Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
   ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw, ExternalLink,
   Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard
@@ -56,12 +66,6 @@ export interface DBPromotion {
   master_categories: string[];
 }
 
-export const CLOTHING_TYPES_BY_CATEGORY: Record<string, string[]> = {
-  Men: ['Shirts', 'T-Shirts', 'Trousers', 'Jeans', 'Formal Wear', 'Activewear', 'Ethnic Wear', 'Jackets & Blazers', 'Winterwear', 'Innerwear'],
-  Women: ['Dresses', 'Tops & Tees', 'Kurtis & Ethnic', 'Sarees', 'Jeans & Jeggings', 'Trousers', 'Activewear', 'Skirts', 'Jackets & Shrugs', 'Innerwear'],
-  Kids: ['T-Shirts & Tops', 'Frocks & Dresses', 'Ethnic Wear', 'Jeans & Pants', 'Shorts', 'Winterwear', 'Sleepwear']
-};
-
 const MONTHS_LIST: { index: number; short: string; full: string }[] = [
   { index: 0, short: 'Jan', full: 'January' },
   { index: 1, short: 'Feb', full: 'February' },
@@ -77,9 +81,6 @@ const MONTHS_LIST: { index: number; short: string; full: string }[] = [
   { index: 11, short: 'Dec', full: 'December' },
 ];
 
-// Whole-word match excludes textile mills (e.g., Jaihind Mill) without blocking "Millennia" cards
-const BLOCKED_REGEX = /\b(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\b/i;
-
 type MasterTab = 'All' | 'Men' | 'Women' | 'Kids';
 type FulfillmentChannel = 'offline' | 'online' | 'brands' | 'banks';
 type PhaseFilter = 'all' | 'ongoing' | 'upcoming';
@@ -90,19 +91,6 @@ const MASTER_TABS: { key: MasterTab; label: string; icon: string }[] = [
   { key: 'Women', label: 'Women', icon: '👩' },
   { key: 'Kids', label: 'Kids', icon: '👶' },
 ];
-
-const USER_SAVED_CARD_VARIANTS = new Set(['Millennia Credit', 'SimplyCLICK', 'Amazon Pay', 'Regalia', 'Flipkart']);
-
-function isBlocked(name: string): boolean {
-  if (!name) return false;
-  return BLOCKED_REGEX.test(name);
-}
-
-function matchesFulfillmentChannel(channel: string, fulfillment: FulfillmentChannel): boolean {
-  if (fulfillment === 'online') return channel === 'online' || channel === 'both';
-  if (fulfillment === 'offline') return channel === 'offline' || channel === 'both';
-  return true;
-}
 
 function formatDate(dateStr: string): string {
   if (!dateStr) return '';
@@ -180,30 +168,26 @@ function getCoveredMonths(startDateStr?: string | null, endDateStr?: string | nu
   return Array.from(months);
 }
 
-function isUserCard(cardType: string, extraText = ''): boolean {
-  const combined = `${cardType} ${extraText}`.toLowerCase();
-  if (!combined.trim()) return false;
-  return Array.from(USER_SAVED_CARD_VARIANTS).some((v) => combined.includes(v.toLowerCase()));
-}
-
 function getSubcategoryIcon(label: string): string {
   const lower = label.toLowerCase();
-  if (lower.includes('shirt') || lower.includes('top') || lower.includes('tee') || lower.includes('polo')) return '👕';
-  if (lower.includes('formal') || lower.includes('blazer') || lower.includes('suit') || lower.includes('blouse')) return '👔';
-  if (lower.includes('jeans') || lower.includes('denim') || lower.includes('pant') || lower.includes('trouser')) return '👖';
-  if (lower.includes('active') || lower.includes('sport') || lower.includes('gym') || lower.includes('track')) return '🏃';
-  if (lower.includes('ethnic') || lower.includes('kurt') || lower.includes('saree') || lower.includes('lehenga')) return '🥻';
-  if (lower.includes('shoe') || lower.includes('footwear') || lower.includes('sneaker') || lower.includes('heel')) return '👟';
-  if (lower.includes('watch') || lower.includes('accessor') || lower.includes('belt') || lower.includes('wallet')) return '⌚';
-  if (lower.includes('jewel') || lower.includes('ring') || lower.includes('necklace') || lower.includes('bracelet')) return '💍';
-  if (lower.includes('dress') || lower.includes('skirt') || lower.includes('gown')) return '👗';
-  if (lower.includes('bag') || lower.includes('purse') || lower.includes('handbag') || lower.includes('backpack')) return '👜';
-  if (lower.includes('kid') || lower.includes('toy') || lower.includes('baby') || lower.includes('child')) return '🧸';
-  if (lower.includes('jacket') || lower.includes('coat') || lower.includes('sweater') || lower.includes('hoodie')) return '🧥';
-  if (lower.includes('innerwear') || lower.includes('lingerie') || lower.includes('under') || lower.includes('sleep')) return '🩲';
-  if (lower.includes('winter') || lower.includes('scarf') || lower.includes('glove') || lower.includes('hat')) return '🧣';
-  if (lower.includes('cosmetic') || lower.includes('makeup') || lower.includes('beauty') || lower.includes('skin')) return '💄';
+  if (lower.includes('t-shirt') || lower.includes('top')) return '👕';
+  if (lower.includes('casual shirt')) return '👔';
+  if (lower.includes('formal shirt') || lower.includes('suit') || lower.includes('blazer')) return '🤵';
+  if (lower.includes('shirt')) return '👔';
+  if (lower.includes('jeans') || lower.includes('denim') || lower.includes('trouser') || lower.includes('legging')) return '👖';
+  if (lower.includes('track') || lower.includes('active')) return '🏃';
+  if (lower.includes('short')) return '🩳';
+  if (lower.includes('kurta') || lower.includes('kurti') || lower.includes('ethnic') || lower.includes('saree')) return '🪡';
+  if (lower.includes('dress') || lower.includes('frock') || lower.includes('skirt')) return '👗';
+  if (lower.includes('romper') || lower.includes('onesie') || lower.includes('bodysuit')) return '👶';
+  if (lower.includes('sweater')) return '🧥';
+  if (lower.includes('sleep') || lower.includes('night')) return '🛌';
+  if (lower.includes('innerwear') || lower.includes('lingerie')) return '👚';
   return '🏷️';
+}
+
+function normalizeName(name: string): string {
+  return name.replace(/\bLevis\b/gi, "Levi's").trim();
 }
 
 function extractBankDetails(item: any): { bankName: string; cardVariant: string } {
@@ -305,8 +289,12 @@ function parseDatabasePromotion(item: any): DBPromotion | null {
     else smartFallbackName = title.split(' ').slice(0, 2).join(' ');
   }
 
-  const brandName: string = item.brand_name || brands[0]?.name || stores[0]?.name || smartFallbackName;
-  const storeName: string = item.store_name || stores[0]?.name || brandName || smartFallbackName;
+  const brandName = normalizeName(
+    item.brand_name || brands[0]?.name || stores[0]?.name || smartFallbackName,
+  );
+  const storeName = normalizeName(
+    item.store_name || stores[0]?.name || brandName || smartFallbackName,
+  );
 
   const rawChannel = String(item.channel || '').toLowerCase().trim();
   const isOnlineBrand = ['Amazon', 'Myntra', 'Ajio', 'Tata CLiQ', 'Flipkart', 'Nykaa'].includes(smartFallbackName);
@@ -326,15 +314,22 @@ function parseDatabasePromotion(item: any): DBPromotion | null {
       ? (stores[0]?.locality || stores[0]?.city || (item.locality && item.locality !== 'Online' ? item.locality : 'Pune'))
       : 'Online';
 
-  const clothingTypes: string[] = Array.from(
-    new Set([
-      ...clothingCategories.map((c: any) => c.sub_category).filter(Boolean),
-      ...(item.sub_category ? [item.sub_category] : []),
-      'Casual Wear',
-    ]),
+  // Extract real product subcategories strictly from DB joins, sub_category, title, and description
+  const clothingTypes = extractRealProductSubcategories(
+    title,
+    cleanDesc,
+    clothingCategories,
+    item.sub_category || '',
   );
 
-  const masterCategories: string[] = ['men', 'women', 'kids'];
+  // Infer exact master categories ('men' | 'women' | 'kids') strictly from offer content
+  const masterCategories = inferMasterCategoriesFromOffer(
+    title,
+    cleanDesc,
+    clothingCategories,
+    item.sub_category || '',
+    clothingTypes,
+  );
 
   const { bankName, cardVariant } = extractBankDetails(item);
 
@@ -378,7 +373,7 @@ function parseDatabasePromotion(item: any): DBPromotion | null {
       `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} annual sale`)}`,
     hasDirectSource: Boolean(directSourceUrl),
     linkVerified,
-    clothing_types: clothingTypes.length > 0 ? clothingTypes : ['Casual Wear'],
+    clothing_types: clothingTypes,
     master_categories: masterCategories,
   };
 }
@@ -594,8 +589,20 @@ export default function AnnualSalePage() {
         throw new Error(json.details || json.error || 'Annual live sync failed');
       }
       setLastSyncedAt(json.syncedAt || new Date().toISOString());
-      await loadAnnualOffers();
-      await fetchPromotions();
+
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        const mapped = json.data
+          .map((item: any) => parseDatabasePromotion(item))
+          .filter(
+            (p: DBPromotion | null): p is DBPromotion =>
+              p !== null && !isBlocked(p.brand_name) && !isBlocked(p.store_name),
+          );
+        setFetchedPromotions(mapped);
+      } else {
+        await loadAnnualOffers();
+      }
+
+      void fetchPromotions();
     } catch (err: any) {
       console.error('Annual live sync error:', err);
       setSyncError(err.message || 'Unable to sync live annual offers right now');
@@ -670,54 +677,48 @@ export default function AnnualSalePage() {
     return stats;
   }, [dbPromotions]);
 
-  const globalHasMen =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'men');
-  const globalHasWomen =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'women');
-  const globalHasKids =
-    intentFilters.categories.length === 0 ||
-    intentFilters.categories.some((c) => c.toLowerCase() === 'kids');
-
-  const CATEGORY_KEYS: Record<string, 'men' | 'women' | 'kids' | null> = {
-    Men: 'men',
-    Women: 'women',
-    Kids: 'kids',
-    All: null,
-  };
-
+  // Always expose all canonical subcategories (Men: 13, Women: 12, Kids: 11) directly on the page
   const dynamicSubcategories = useMemo(() => {
-    const byCat = intentFilters.clothingTypesByCategory;
-    let types: string[];
-
-    if (masterTab === 'All') {
-      types = [
-        ...(CLOTHING_TYPES_BY_CATEGORY.Men || []),
-        ...(CLOTHING_TYPES_BY_CATEGORY.Women || []),
-        ...(CLOTHING_TYPES_BY_CATEGORY.Kids || []),
-      ];
-    } else {
-      const key = CATEGORY_KEYS[masterTab];
-      if (!key) return [];
-      if (intentFilters.applied && byCat[key] && byCat[key].length > 0) {
-        types = byCat[key];
-      } else {
-        types = CLOTHING_TYPES_BY_CATEGORY[masterTab] || [];
-      }
-    }
-
-    if (types.length === 0) return [];
+    if (masterTab === 'All') return [];
+    const types = CLOTHING_TYPES_BY_CATEGORY[masterTab] || [];
     return types.map((label, i) => ({
       id: `dyn-sc-${i}`,
       label,
       icon: getSubcategoryIcon(label),
     }));
-  }, [intentFilters, masterTab]);
-
-  useEffect(() => {
-    setActiveSubcategories([]);
   }, [masterTab]);
+
+  // Sync masterTab with header Types modal / Refine Search (identical to OngoingPage & UpcomingPage)
+  useEffect(() => {
+    if (intentFilters.applied && intentFilters.categories.length === 1) {
+      const cat = intentFilters.categories[0].toLowerCase();
+      if (cat === 'men') setMasterTab('Men');
+      else if (cat === 'women') setMasterTab('Women');
+      else if (cat === 'kids') setMasterTab('Kids');
+    }
+  }, [intentFilters]);
+
+  // Sync activeSubcategories with header Types modal selections when masterTab or intentFilters change
+  useEffect(() => {
+    if (!intentFilters.applied) {
+      setActiveSubcategories([]);
+      return;
+    }
+    if (masterTab === 'All') {
+      setActiveSubcategories(
+        Array.from(
+          new Set([
+            ...(intentFilters.clothingTypesByCategory.men || []),
+            ...(intentFilters.clothingTypesByCategory.women || []),
+            ...(intentFilters.clothingTypesByCategory.kids || []),
+          ]),
+        ),
+      );
+    } else {
+      const key = masterTab.toLowerCase() as 'men' | 'women' | 'kids';
+      setActiveSubcategories(intentFilters.clothingTypesByCategory[key] || []);
+    }
+  }, [intentFilters, masterTab]);
 
   const scrollSubcategories = useCallback((direction: 'left' | 'right') => {
     if (subcatScrollRef.current) {
@@ -727,6 +728,19 @@ export default function AnnualSalePage() {
       });
     }
   }, []);
+
+  const getFilteredCardTypes = useCallback(
+    (promos: DBPromotion[]) => {
+      return Array.from(
+        new Set(
+          promos.flatMap((p) =>
+            formatCategoryProductLabels(p, masterTab, activeSubcategories),
+          ),
+        ),
+      );
+    },
+    [masterTab, activeSubcategories],
+  );
 
   const filteredDB = useMemo(() => {
     let result = [...dbPromotions];
@@ -743,7 +757,7 @@ export default function AnnualSalePage() {
 
     if (query) {
       result = result.filter((p) =>
-        `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality} ${p.bank_name || ''} ${p.salePhase}`
+        `${p.title} ${p.description} ${p.brand_name} ${p.store_name} ${p.locality} ${p.bank_name || ''} ${p.salePhase} ${p.clothing_types.join(' ')}`
           .toLowerCase()
           .includes(query),
       );
@@ -751,16 +765,26 @@ export default function AnnualSalePage() {
 
     result = result.filter((p) => matchesFulfillmentChannel(p.channel, fulfillment));
 
+    // Strict Master Category filter (Men / Women / Kids)
     if (masterTab !== 'All') {
       const lowerTab = masterTab.toLowerCase();
       result = result.filter((p) => p.master_categories.includes(lowerTab));
+    } else if (
+      intentFilters.applied &&
+      intentFilters.categories.length > 0 &&
+      activeSubcategories.length === 0
+    ) {
+      const allowedCats = intentFilters.categories.map((c) => c.toLowerCase());
+      result = result.filter((p) =>
+        p.master_categories.some((mc) => allowedCats.includes(mc)),
+      );
     }
 
+    // Strict Subcategory + Master Category isolation (e.g., Men -> Jeans shows ONLY Men's Jeans)
     if (activeSubcategories.length > 0) {
-      result = result.filter((p) => {
-        const pool = `${p.title} ${p.description} ${p.clothing_types.join(' ')}`.toLowerCase();
-        return activeSubcategories.some((sub) => pool.includes(sub.toLowerCase()));
-      });
+      result = result.filter((p) =>
+        matchesSelectedSubcategories(p, activeSubcategories, masterTab),
+      );
     }
 
     if (microLocationFilters.length > 0) {
@@ -789,6 +813,7 @@ export default function AnnualSalePage() {
     query,
     fulfillment,
     masterTab,
+    intentFilters,
     activeSubcategories,
     microLocationFilters,
     brandStoreFilters,
@@ -945,6 +970,7 @@ export default function AnnualSalePage() {
     microLocationFilters.length +
     brandStoreFilters.length +
     bankOfferFilters.length +
+    activeSubcategories.length +
     (myCardsOnly ? 1 : 0) +
     (phaseFilter !== 'all' ? 1 : 0) +
     (selectedMonth !== null ? 1 : 0);
@@ -1072,35 +1098,26 @@ export default function AnnualSalePage() {
         </div>
       </div>
 
+      {/* Master Category Tabs (All / Men / Women / Kids) + Phase Toggle */}
       <div className="flex items-center gap-3 mb-3 flex-wrap">
         <div className="flex gap-2 bg-gray-100 rounded-xl p-1 w-fit">
-          {MASTER_TABS.map((tab) => {
-            const isDisabled =
-              (tab.key === 'Men' && !globalHasMen) ||
-              (tab.key === 'Women' && !globalHasWomen) ||
-              (tab.key === 'Kids' && !globalHasKids);
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                disabled={isDisabled}
-                onClick={() => {
-                  setMasterTab(tab.key);
-                  setActiveSubcategories([]);
-                }}
-                className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  masterTab === tab.key
-                    ? 'bg-white text-purple-700 shadow-sm'
-                    : isDisabled
-                      ? 'text-gray-300 cursor-not-allowed bg-transparent'
-                      : 'text-gray-500 hover:text-gray-700'
-                }`}
-              >
-                <span>{tab.icon}</span>
-                {tab.label}
-              </button>
-            );
-          })}
+          {MASTER_TABS.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => {
+                setMasterTab(tab.key);
+              }}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                masterTab === tab.key
+                  ? 'bg-white text-purple-700 shadow-sm'
+                  : 'text-gray-500 hover:text-gray-700'
+              }`}
+            >
+              <span>{tab.icon}</span>
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex gap-1 bg-gray-100 rounded-xl p-1 w-fit">
@@ -1140,10 +1157,26 @@ export default function AnnualSalePage() {
         </div>
       </div>
 
+      {/* Subcategories Strip — matches Select Clothing Types popup 1:1 */}
       {masterTab !== 'All' && dynamicSubcategories.length > 0 && (
         <section className="mb-3 max-w-full">
+          <div className="flex items-center justify-between mb-1.5 px-0.5">
+            <span className="text-[11px] font-bold text-gray-600">
+              {masterTab} Subcategories ({dynamicSubcategories.length})
+            </span>
+            {activeSubcategories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveSubcategories([])}
+                className="text-[11px] font-semibold text-purple-600 hover:text-purple-800"
+              >
+                Clear ({activeSubcategories.length})
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => scrollSubcategories('left')}
               className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-purple-50 hover:text-purple-600 transition-colors shadow-sm"
             >
@@ -1159,6 +1192,7 @@ export default function AnnualSalePage() {
                 return (
                   <button
                     key={sc.id}
+                    type="button"
                     onClick={() =>
                       setActiveSubcategories((prev) =>
                         prev.includes(sc.label)
@@ -1180,6 +1214,7 @@ export default function AnnualSalePage() {
               })}
             </div>
             <button
+              type="button"
               onClick={() => scrollSubcategories('right')}
               className="shrink-0 w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-500 hover:bg-purple-50 hover:text-purple-600 transition-colors shadow-sm"
             >
@@ -1192,6 +1227,7 @@ export default function AnnualSalePage() {
       <div className="mb-2">
         <div className="flex gap-0 bg-gray-100 rounded-xl p-1 w-fit">
           <button
+            type="button"
             onClick={() => setFulfillment('offline')}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               fulfillment === 'offline'
@@ -1202,6 +1238,7 @@ export default function AnnualSalePage() {
             <Building className="w-3.5 h-3.5" /> Offline Stores
           </button>
           <button
+            type="button"
             onClick={() => setFulfillment('online')}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               fulfillment === 'online'
@@ -1212,6 +1249,7 @@ export default function AnnualSalePage() {
             <ShoppingBag className="w-3.5 h-3.5" /> Online Stores
           </button>
           <button
+            type="button"
             onClick={() => setFulfillment('brands')}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               fulfillment === 'brands'
@@ -1222,6 +1260,7 @@ export default function AnnualSalePage() {
             <Sparkles className="w-3.5 h-3.5" /> Brands
           </button>
           <button
+            type="button"
             onClick={() => setFulfillment('banks')}
             className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               fulfillment === 'banks'
@@ -1280,6 +1319,7 @@ export default function AnnualSalePage() {
         />
 
         <button
+          type="button"
           onClick={() => setMyCardsOnly(!myCardsOnly)}
           className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap flex items-center gap-1 ${
             myCardsOnly
@@ -1293,10 +1333,12 @@ export default function AnnualSalePage() {
 
         {activeFilterCount > 0 && (
           <button
+            type="button"
             onClick={() => {
               setMicroLocationFilters([]);
               setBrandStoreFilters([]);
               setBankOfferFilters([]);
+              setActiveSubcategories([]);
               setMyCardsOnly(false);
               setPhaseFilter('all');
               setSelectedMonth(null);
@@ -1379,6 +1421,7 @@ export default function AnnualSalePage() {
                             />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleShareClick(bankName)}
                             className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
                             aria-label="Share Bank"
@@ -1386,6 +1429,7 @@ export default function AnnualSalePage() {
                             <Share2 className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleReminderToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                               isBankReminder
@@ -1407,6 +1451,11 @@ export default function AnnualSalePage() {
                             );
                             const isOfferReminder = activeReminders.some(
                               (r) => String(r.id) === String(p.id),
+                            );
+                            const catLabels = formatCategoryProductLabels(
+                              p,
+                              masterTab,
+                              activeSubcategories,
                             );
 
                             return (
@@ -1437,6 +1486,7 @@ export default function AnnualSalePage() {
                                     {p.salePhase === 'ongoing'
                                       ? `Active till ${formatDate(p.end_date)}`
                                       : `Starts ${formatDate(p.start_date)} – ${formatDate(p.end_date)}`}
+                                    {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
                                   </span>
                                 </div>
 
@@ -1504,7 +1554,7 @@ export default function AnnualSalePage() {
                   const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
                     brandName,
                   )}&background=9333ea&color=fff&size=120&bold=true`;
-                  const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
+                  const allTypes = getFilteredCardTypes(promos);
 
                   const isBrandWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
@@ -1529,7 +1579,7 @@ export default function AnnualSalePage() {
                             <h4 className="text-sm font-bold text-gray-900">{brandName}</h4>
                             <SalePhaseBadge phase={firstPromo.salePhase} />
                           </div>
-                          <p className="text-[11px] text-gray-600 mt-1">{allTypes.join(', ')}</p>
+                          <p className="text-[11px] text-gray-600 mt-1">{allTypes.join(' · ')}</p>
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -1548,6 +1598,7 @@ export default function AnnualSalePage() {
                             />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleShareClick(brandName)}
                             className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
                             aria-label="Share Brand"
@@ -1555,6 +1606,7 @@ export default function AnnualSalePage() {
                             <Share2 className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleReminderToggle(firstPromo.id)}
                             className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                               isBrandReminder
@@ -1576,6 +1628,11 @@ export default function AnnualSalePage() {
                           const isOfferReminder = activeReminders.some(
                             (r) => String(r.id) === String(p.id),
                           );
+                          const catLabels = formatCategoryProductLabels(
+                            p,
+                            masterTab,
+                            activeSubcategories,
+                          );
 
                           return (
                             <div
@@ -1588,7 +1645,12 @@ export default function AnnualSalePage() {
                                   <SalePhaseBadge phase={p.salePhase} />
                                   <p className="text-[11px] font-semibold text-gray-800">{p.title}</p>
                                 </div>
-                                <div className="mt-0.5">
+                                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                                  {catLabels.length > 0 && (
+                                    <span className="text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5">
+                                      {catLabels.join(' · ')}
+                                    </span>
+                                  )}
                                   <OfferSourceBadge promo={p} />
                                 </div>
                               </div>
@@ -1673,7 +1735,7 @@ export default function AnnualSalePage() {
                     const imageUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
                       storeName,
                     )}&background=9333ea&color=fff&size=120&bold=true`;
-                    const allTypes = Array.from(new Set(promos.flatMap((p) => p.clothing_types)));
+                    const allTypes = getFilteredCardTypes(promos);
 
                     const nonBankOffers = promos.filter((p) => !p.bank_name);
                     const storeOffers = nonBankOffers.length > 0 ? nonBankOffers : promos;
@@ -1709,7 +1771,9 @@ export default function AnnualSalePage() {
                                 <span key={i}>
                                   <span
                                     className={
-                                      activeSubcategories.includes(ct)
+                                      activeSubcategories.some((sel) =>
+                                        ct.toLowerCase().includes(sel.toLowerCase()),
+                                      )
                                         ? 'font-bold text-purple-700 bg-purple-50 rounded px-1'
                                         : ''
                                     }
@@ -1738,12 +1802,14 @@ export default function AnnualSalePage() {
                               />
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleShareClick(storeName)}
                               className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-green-600 hover:bg-green-50 transition-colors"
                             >
                               <Share2 className="w-4 h-4" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleReminderToggle(firstPromo.id)}
                               className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors ${
                                 isStoreReminder
@@ -1767,6 +1833,11 @@ export default function AnnualSalePage() {
                               const isOfferReminder = activeReminders.some(
                                 (r) => String(r.id) === String(so.id),
                               );
+                              const catLabels = formatCategoryProductLabels(
+                                so,
+                                masterTab,
+                                activeSubcategories,
+                              );
 
                               return (
                                 <div
@@ -1785,6 +1856,11 @@ export default function AnnualSalePage() {
                                       {so.description}
                                     </p>
                                     <div className="mt-0.5 flex items-center gap-2 flex-wrap">
+                                      {catLabels.length > 0 && (
+                                        <span className="text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5">
+                                          {catLabels.join(' · ')}
+                                        </span>
+                                      )}
                                       <OfferSourceBadge promo={so} />
                                       <span className="text-[9px] text-gray-500">
                                         {so.salePhase === 'ongoing'
@@ -1879,6 +1955,7 @@ export default function AnnualSalePage() {
             />
             <div className="flex gap-2">
               <button
+                type="button"
                 onClick={() => {
                   setShowPhoneModal(false);
                   setPendingReminderPromo(null);
@@ -1888,6 +1965,7 @@ export default function AnnualSalePage() {
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={handleSavePhone}
                 disabled={phoneInput.trim().length < 10}
                 className="flex-1 px-4 py-2 rounded-xl text-sm font-semibold text-white bg-gradient-to-r from-purple-600 to-indigo-600 shadow-md"
