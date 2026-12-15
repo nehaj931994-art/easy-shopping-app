@@ -1,8 +1,15 @@
 // =============================================================================
-// API Service — Fixed Backend URL with /api/ Prefix
+// API Service — Dynamic Backend URL (Localhost in Dev, Render in Prod)
 // =============================================================================
 
-const BACKEND_URL = 'https://easy-shopping-app.onrender.com/api/';
+const rawBaseUrl =
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  (import.meta.env.DEV
+    ? 'http://localhost:3001/api'
+    : 'https://easy-shopping-app.onrender.com/api');
+
+// Normalize so there is always a single trailing slash before appending cleanPath
+const BACKEND_URL = `${rawBaseUrl.replace(/\/+$/, '')}/`;
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   // Strip leading slash if present to append cleanly after BACKEND_URL trailing slash

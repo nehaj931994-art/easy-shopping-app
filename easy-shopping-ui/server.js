@@ -3,12 +3,15 @@
 // =============================================================================
 
 import 'dotenv/config';
+import dns from 'node:dns';
 import express from 'express';
 import pkg from 'pg';
 import cors from 'cors';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import nodemailer from 'nodemailer';
+
+// Force IPv4 DNS resolution globally to prevent ENETUNREACH on IPv6-only routes
+dns.setDefaultResultOrder('ipv4first');
 
 const { Pool } = pkg;
 const app = express();
@@ -36,13 +39,67 @@ const JWT_SECRET = process.env.JWT_SECRET || 'easyshopping_super_secret_key_2026
 // Whole-word match excludes textile mills (e.g., Jaihind Mill) without blocking "Millennia" cards
 const BLOCKED_REGEX = /\b(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\b/i;
 
-const transporter = nodemailer.createTransport({
-  service: 'gmail',
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
+// =============================================================================
+// Bounded Fetch Helper
+// =============================================================================
+async function fetchWithTimeout(url, options, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// =============================================================================
+// Brevo HTTPS Transactional Email Helper (Works on Localhost & Render)
+// =============================================================================
+async function sendEmailViaBrevo({ toEmail, toName, subject, htmlContent }) {
+  const brevoApiKey = process.env.BREVO_API_KEY;
+  const senderEmail = process.env.EMAIL_USER;
+
+  if (!brevoApiKey) {
+    throw new Error('BREVO_API_KEY is missing in environment variables.');
+  }
+  if (!senderEmail) {
+    throw new Error('EMAIL_USER (verified Brevo sender email) is missing in environment variables.');
+  }
+
+  const response = await fetchWithTimeout(
+    'https://api.brevo.com/v3/smtp/email',
+    {
+      method: 'POST',
+      headers: {
+        'accept': 'application/json',
+        'api-key': brevoApiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: {
+          name: 'Easy Shopping Support',
+          email: senderEmail,
+        },
+        to: [
+          {
+            email: toEmail,
+            ...(toName ? { name: toName } : {}),
+          },
+        ],
+        subject,
+        htmlContent,
+      }),
+    },
+    10000
+  );
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Brevo API error (${response.status}): ${errText}`);
+  }
+
+  return response.json();
+}
 
 app.get('/', (req, res) => {
   res.send('Backend server is live with direct PostgreSQL connection!');
@@ -188,15 +245,20 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     }
 
     const resetToken = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '15m' });
-    const resetLink = `https://easy-shopping-app-aeme.vercel.app/feed?reset_token=${resetToken}`;
+    const frontendOrigin =
+      req.headers.origin ||
+      process.env.FRONTEND_URL ||
+      'https://easy-shopping-app-aeme.vercel.app';
+    const resetLink = `${frontendOrigin}/feed?reset_token=${resetToken}`;
 
-    await transporter.sendMail({
-      from: '"Easy Shopping Support" <support@easyshopping.com>',
-      to: email,
+    await sendEmailViaBrevo({
+      toEmail: email,
+      toName: user.name,
       subject: 'Password Reset Request',
-      html: `
+      htmlContent: `
         <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
           <h3 style="color: #d97706;">Password Reset Request</h3>
+          <p>Hi ${user.name || 'there'},</p>
           <p>You requested a password reset for your Easy Shopping account. Click the button below to set a new password:</p>
           <a href="${resetLink}" style="display: inline-block; padding: 10px 20px; background-color: #d97706; color: white; text-decoration: none; border-radius: 6px; font-weight: bold; margin: 15px 0;">Reset Password</a>
           <p style="font-size: 12px; color: #666;">This link is valid for 15 minutes. If you didn't request this, please ignore this email.</p>
@@ -411,19 +473,6 @@ async function insertVerifiedOfferRow(
   }
 
   return newId;
-}
-
-// =============================================================================
-// Bounded Fetch Helper
-// =============================================================================
-async function fetchWithTimeout(url, options, timeoutMs = 8000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // =============================================================================
