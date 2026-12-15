@@ -6,8 +6,14 @@ import { create } from 'zustand';
 import { getCurrentUser, type UserProfile } from '../services/authService';
 import { api } from '../services/api';
 
-// Uses the live Render URL in production, falls back to localhost for local dev
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+// Uses localhost in dev and Render in production (overridable via VITE_API_URL)
+const rawApiUrl =
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  (import.meta.env.DEV
+    ? 'http://localhost:3001/api'
+    : 'https://easy-shopping-app.onrender.com/api');
+
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '');
 const USER_CARDS_STORAGE_KEY = 'easy_shopping_user_cards';
 
 // =============================================================================

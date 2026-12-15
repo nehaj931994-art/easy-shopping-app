@@ -25,6 +25,14 @@ import { useAppStore, type IntentFilters } from './store/appStore';
 
 type AppStep = 'welcome' | 'preferences' | 'intent' | 'feed';
 
+const rawApiUrl =
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  (import.meta.env.DEV
+    ? 'http://localhost:3001/api'
+    : 'https://easy-shopping-app.onrender.com/api');
+
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '');
+
 function App() {
   const [step, setStep] = useState<AppStep>('welcome');
   const resetLocation = useAppStore((s) => s.resetLocation);
@@ -45,7 +53,7 @@ function App() {
 
   const handleLogin = async (email: string, password: string) => {
     try {
-      const response = await fetch('http://localhost:3001/api/auth/login', {
+      const response = await fetch(`${API_BASE_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -64,7 +72,7 @@ function App() {
 
   const handleRegister = async (name: string, email: string, password: string) => {
     try {
-      const response = await fetch('http://localhost:3001/api/auth/register', {
+      const response = await fetch(`${API_BASE_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password }),
@@ -83,7 +91,7 @@ function App() {
 
   const handleForgotPassword = async (email: string) => {
     try {
-      const response = await fetch('http://localhost:3001/api/auth/forgot-password', {
+      const response = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
@@ -101,7 +109,7 @@ function App() {
 
   const handleResetPassword = async (token: string, newPassword: string) => {
     try {
-      const response = await fetch('http://localhost:3001/api/auth/reset-password', {
+      const response = await fetch(`${API_BASE_URL}/auth/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, newPassword }),

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { useAppStore } from '../store/appStore'; // <-- Added import for Zustand store
+import { useAppStore } from '../store/appStore';
 
 interface User {
   id: number;
@@ -20,7 +20,13 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const API_BASE_URL = 'http://localhost:3001/api';
+const rawApiUrl =
+  (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
+  (import.meta.env.DEV
+    ? 'http://localhost:3001/api'
+    : 'https://easy-shopping-app.onrender.com/api');
+
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '');
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
@@ -49,27 +55,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // 2. NEW EFFECT: Automatically fetch user activity when the user logs in or is restored
+  // 2. Automatically fetch user activity when the user logs in or is restored
   useEffect(() => {
     if (user && user.id) {
-      // 1. CRITICAL FIX: Tell the Zustand store who the user is so it can save to the DB!
-    //  useAppStore.setState({ currentUser: user });
-    useAppStore.setState({ currentUser: { ...user, id: String(user.id) } });
-      
-      // 2. Fetch their wishlists, reminders, and shares from DB
+      useAppStore.setState({ currentUser: { ...user, id: String(user.id) } });
       useAppStore.getState().loadUserActivity();
     } else {
-      // User logged out! Clear ALL frontend data completely
-      useAppStore.setState({ 
-        currentUser: null, 
-        wishlistedItems: [], 
-        wishlistedBrands: [], // Clears the heart icons perfectly
-        activeReminders: [], 
+      useAppStore.setState({
+        currentUser: null,
+        wishlistedItems: [],
+        wishlistedBrands: [],
+        activeReminders: [],
         shares: [],
-        rawActivity: null // Forces a clean fetch on next login
+        rawActivity: null,
       });
     }
-  }, [user]); // Runs automatically anytime the 'user' state changes
+  }, [user]);
 
   const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
     try {
