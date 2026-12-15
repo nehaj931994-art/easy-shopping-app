@@ -18,8 +18,8 @@ import {
 } from '../utils/offerFilters';
 import {
   Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
-  ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw, ExternalLink,
-  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard
+  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X, RefreshCw, ExternalLink,
+  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard, Info
 } from 'lucide-react';
 
 // Use VITE_API_URL if set; on localhost default to Express backend on port 3001 so /api never 404s
@@ -570,11 +570,32 @@ export default function UpcomingPage() {
   const [showPhoneModal, setShowPhoneModal] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [pendingReminderPromo, setPendingReminderPromo] = useState<DBPromotion | null>(null);
+  const [selectedOfferModal, setSelectedOfferModal] = useState<DBPromotion | null>(null);
 
   const [microLocationFilters, setMicroLocationFilters] = useState<string[]>([]);
   const [brandStoreFilters, setBrandStoreFilters] = useState<string[]>([]);
   const [bankOfferFilters, setBankOfferFilters] = useState<string[]>([]);
   const [myCardsOnly, setMyCardsOnly] = useState(false);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+
+  const toggleCardOffers = useCallback((cardKey: string) => {
+    setExpandedCards((prev) => ({
+      ...prev,
+      [cardKey]: !prev[cardKey],
+    }));
+  }, []);
+
+  // Close offer details modal on Escape key
+  useEffect(() => {
+    if (!selectedOfferModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedOfferModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedOfferModal]);
 
   const query = searchQuery.toLowerCase().trim();
 
@@ -1111,6 +1132,12 @@ export default function UpcomingPage() {
                     new Set(promos.map((p) => p.card_variant).filter(Boolean)),
                   );
 
+                  const bankKey = `bank-${bankName}`;
+                  const isExpanded = Boolean(expandedCards[bankKey]);
+                  const hasOverflowOffers = promos.length > 3;
+                  const visibleBankOffers =
+                    hasOverflowOffers && !isExpanded ? promos.slice(0, 2) : promos;
+
                   const isBankWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
                   );
@@ -1173,7 +1200,7 @@ export default function UpcomingPage() {
 
                       <div className="border-t border-gray-100 p-3">
                         <div className="space-y-1.5">
-                          {promos.map((p) => {
+                          {visibleBankOffers.map((p) => {
                             const isOfferWishlisted = wishlistedItems.some(
                               (w) => String(w.id) === String(p.id),
                             );
@@ -1208,10 +1235,19 @@ export default function UpcomingPage() {
                                       {p.description}
                                     </p>
                                   )}
-                                  <span className="text-gray-500">
-                                    Valid on {p.store_name} · {p.locality} · Starts {formatDate(p.start_date)}
-                                    {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
-                                  </span>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-gray-500">
+                                      Valid on {p.store_name} · {p.locality} · Starts {formatDate(p.start_date)}
+                                      {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedOfferModal(p)}
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-blue-700 hover:text-blue-900 underline"
+                                    >
+                                      More info
+                                    </button>
+                                  </div>
                                 </div>
 
                                 <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -1255,6 +1291,25 @@ export default function UpcomingPage() {
                               </div>
                             );
                           })}
+
+                          {hasOverflowOffers && (
+                            <button
+                              type="button"
+                              onClick={() => toggleCardOffers(bankKey)}
+                              className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-blue-700 bg-white hover:bg-blue-50 border border-blue-200 transition-colors flex items-center justify-center gap-1"
+                            >
+                              {isExpanded ? (
+                                <>
+                                  Show Less <ChevronUp className="w-3.5 h-3.5" />
+                                </>
+                              ) : (
+                                <>
+                                  Show All ({promos.length - 2} more offers){' '}
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1279,6 +1334,12 @@ export default function UpcomingPage() {
                     brandName,
                   )}&background=9333ea&color=fff&size=120&bold=true`;
                   const allTypes = getFilteredCardTypes(promos);
+
+                  const brandKey = `brand-${brandName}`;
+                  const isExpanded = Boolean(expandedCards[brandKey]);
+                  const hasOverflowOffers = promos.length > 3;
+                  const visibleBrandOffers =
+                    hasOverflowOffers && !isExpanded ? promos.slice(0, 2) : promos;
 
                   const isBrandWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
@@ -1340,7 +1401,7 @@ export default function UpcomingPage() {
                       </div>
 
                       <div className="mt-3 space-y-1.5 border-t border-gray-100 pt-3">
-                        {promos.map((p) => {
+                        {visibleBrandOffers.map((p) => {
                           const isOfferWishlisted = wishlistedItems.some(
                             (w) => String(w.id) === String(p.id),
                           );
@@ -1368,6 +1429,13 @@ export default function UpcomingPage() {
                                     </span>
                                   )}
                                   <OfferSourceBadge promo={p} />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedOfferModal(p)}
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-purple-700 hover:text-purple-900 underline"
+                                  >
+                                    More info
+                                  </button>
                                 </div>
                               </div>
 
@@ -1416,6 +1484,25 @@ export default function UpcomingPage() {
                             </div>
                           );
                         })}
+
+                        {hasOverflowOffers && (
+                          <button
+                            type="button"
+                            onClick={() => toggleCardOffers(brandKey)}
+                            className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-purple-700 bg-white hover:bg-purple-50 border border-purple-200 transition-colors flex items-center justify-center gap-1"
+                          >
+                            {isExpanded ? (
+                              <>
+                                Show Less <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                Show All ({promos.length - 2} more offers){' '}
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1446,6 +1533,12 @@ export default function UpcomingPage() {
 
                     const nonBankOffers = promos.filter((p) => !p.bank_name);
                     const storeOffers = nonBankOffers.length > 0 ? nonBankOffers : promos;
+
+                    const storeKey = `store-${storeName}-${locality}`;
+                    const isExpanded = Boolean(expandedCards[storeKey]);
+                    const hasOverflowOffers = storeOffers.length > 3;
+                    const visibleStoreOffers =
+                      hasOverflowOffers && !isExpanded ? storeOffers.slice(0, 2) : storeOffers;
 
                     const isStoreWishlisted = wishlistedItems.some(
                       (w) => String(w.id) === String(firstPromo.id),
@@ -1533,7 +1626,7 @@ export default function UpcomingPage() {
 
                         {storeOffers.length > 0 && (
                           <div className="px-3 pb-2 border-t border-gray-100 pt-2 space-y-1.5">
-                            {storeOffers.map((so) => {
+                            {visibleStoreOffers.map((so) => {
                               const isOfferWishlisted = wishlistedItems.some(
                                 (w) => String(w.id) === String(so.id),
                               );
@@ -1566,6 +1659,13 @@ export default function UpcomingPage() {
                                         </span>
                                       )}
                                       <OfferSourceBadge promo={so} />
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedOfferModal(so)}
+                                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-purple-700 hover:text-purple-900 underline"
+                                      >
+                                        More info
+                                      </button>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-2">
@@ -1621,6 +1721,25 @@ export default function UpcomingPage() {
                                 </div>
                               );
                             })}
+
+                            {hasOverflowOffers && (
+                              <button
+                                type="button"
+                                onClick={() => toggleCardOffers(storeKey)}
+                                className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-purple-700 bg-white hover:bg-purple-50 border border-purple-200 transition-colors flex items-center justify-center gap-1"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    Show Less <ChevronUp className="w-3.5 h-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    Show All ({storeOffers.length - 2} more offers){' '}
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </>
+                                )}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1631,6 +1750,202 @@ export default function UpcomingPage() {
             </div>
           )}
         </>
+      )}
+
+      {/* Offer Details Modal ("More info") */}
+      {selectedOfferModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setSelectedOfferModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-purple-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 p-4 border-b border-gray-100 bg-gradient-to-r from-purple-50 to-indigo-50">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap mb-1">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">
+                    ⏳ Upcoming Offer
+                  </span>
+                  <span className="text-xs font-bold text-purple-700 bg-purple-100 px-2 py-0.5 rounded">
+                    {selectedOfferModal.discountLabel}
+                  </span>
+                </div>
+                <h3 className="text-base font-bold text-gray-900 leading-snug">
+                  {selectedOfferModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOfferModal(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-white/80 transition-colors"
+                aria-label="Close Offer Details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-gray-400 mb-1 flex items-center gap-1">
+                  <Info className="w-3.5 h-3.5 text-purple-500" /> Offer Description
+                </p>
+                <p className="text-xs text-gray-700 leading-relaxed whitespace-pre-line bg-gray-50 p-3 rounded-xl border border-gray-100">
+                  {selectedOfferModal.description}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Store / Brand</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.store_name}
+                    {selectedOfferModal.brand_name &&
+                    selectedOfferModal.brand_name !== selectedOfferModal.store_name
+                      ? ` (${selectedOfferModal.brand_name})`
+                      : ''}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Location &amp; Channel</span>
+                  <span className="font-bold text-gray-800 capitalize">
+                    {selectedOfferModal.locality} · {selectedOfferModal.channel}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Validity Period</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.start_date
+                      ? `${formatDate(selectedOfferModal.start_date)} – `
+                      : 'Starts '}
+                    {formatDate(selectedOfferModal.end_date)}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Minimum Spend</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.threshold > 0
+                      ? `₹${selectedOfferModal.threshold.toLocaleString('en-IN')}`
+                      : 'No minimum spend specified'}
+                  </span>
+                </div>
+              </div>
+
+              {selectedOfferModal.bank_name && (
+                <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-100 flex items-center gap-2 text-xs">
+                  <Landmark className="w-4 h-4 text-blue-700 flex-shrink-0" />
+                  <div>
+                    <span className="font-bold text-blue-900">{selectedOfferModal.bank_name}</span>
+                    {selectedOfferModal.card_variant && (
+                      <span className="text-blue-700"> · {selectedOfferModal.card_variant}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(selectedOfferModal.master_categories.length > 0 ||
+                selectedOfferModal.clothing_types.length > 0) && (
+                <div>
+                  <span className="text-[10px] font-semibold text-gray-400 block mb-1">
+                    Applicable Categories &amp; Clothing Types
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedOfferModal.master_categories.map((cat) => (
+                      <span
+                        key={cat}
+                        className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-purple-100 text-purple-800"
+                      >
+                        {cat}
+                      </span>
+                    ))}
+                    {selectedOfferModal.clothing_types.map((ct) => (
+                      <span
+                        key={ct}
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-700"
+                      >
+                        {ct}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-1">
+                <OfferSourceBadge promo={selectedOfferModal} />
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex items-center justify-between gap-2 p-3.5 border-t border-gray-100 bg-gray-50">
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const isSaved = wishlistedItems.some(
+                    (w) => String(w.id) === String(selectedOfferModal.id),
+                  );
+                  const isReminded = activeReminders.some(
+                    (r) => String(r.id) === String(selectedOfferModal.id),
+                  );
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleWishlistToggle(selectedOfferModal.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          isSaved
+                            ? 'bg-pink-50 text-pink-600 border-pink-200'
+                            : 'bg-white text-gray-700 border-gray-200 hover:bg-pink-50 hover:text-pink-600'
+                        }`}
+                      >
+                        <Heart className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
+                        {isSaved ? 'Saved' : 'Save'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleReminderToggle(selectedOfferModal.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          isReminded
+                            ? 'bg-purple-50 text-purple-600 border-purple-200'
+                            : 'bg-white text-gray-700 border-gray-200 hover:bg-purple-50 hover:text-purple-600'
+                        }`}
+                      >
+                        <Bell className={`w-3.5 h-3.5 ${isReminded ? 'fill-current' : ''}`} />
+                        {isReminded ? 'Reminder On' : 'Remind Me'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareClick(
+                            `${selectedOfferModal.store_name} - ${selectedOfferModal.title}`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-gray-700 border border-gray-200 hover:bg-green-50 hover:text-green-600 transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        Share
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedOfferModal(null)}
+                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showPhoneModal && (

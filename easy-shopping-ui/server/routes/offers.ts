@@ -35,9 +35,9 @@ function detectExplicitBankFromText(text: string): { bankName: string | null; ca
 }
 
 // =============================================================================
-// POST /api/offers/sync-live — Fetch live deals from real sources & save to DB
+// POST /api/offers/sync-live & /api/offers/sync-ongoing
 // =============================================================================
-router.post('/sync-live', async (req: Request, res: Response) => {
+async function handleLiveSync(req: Request, res: Response) {
   try {
     const purgeUnverified = req.body?.purgeUnverified !== false;
     const summary = await syncLiveOffersToDatabase({ purgeUnverified });
@@ -54,7 +54,10 @@ router.post('/sync-live', async (req: Request, res: Response) => {
       details: err.message,
     });
   }
-});
+}
+
+router.post('/sync-live', handleLiveSync);
+router.post('/sync-ongoing', handleLiveSync);
 
 // =============================================================================
 // GET /api/offers — Main offer feed strictly backed by Neon PostgreSQL rows
@@ -79,7 +82,6 @@ router.get('/', async (req: Request, res: Response) => {
     } = req.query;
 
     const nowDate = new Date();
-    // 24-hour buffer prevents IST (+05:30) vs UTC timestamp mismatch from hiding today's rows
     const nowWithBuffer = new Date(nowDate.getTime() + 24 * 60 * 60 * 1000).toISOString();
 
     const startOfToday = new Date(nowDate);
@@ -290,7 +292,6 @@ router.get('/', async (req: Request, res: Response) => {
 
         const dv = String(offer.discount_value || '');
 
-        // Inspect title, description, store_name, and source URL so bank offers always resolve
         const explicitTextBank = detectExplicitBankFromText(
           `${offer.title || ''} ${offer.description || ''} ${offer.store_name || ''} ${offer.source || ''}`,
         );
@@ -380,7 +381,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // =============================================================================
-// GET /api/annual-sales — Dedicated annual sales endpoint
+// GET /api/offers/annual-sales — Dedicated annual sales endpoint
 // =============================================================================
 router.get('/annual-sales', async (req: Request, res: Response) => {
   try {

@@ -1,5 +1,5 @@
 // =============================================================================
-// OngoingPage.tsx — Live-Synced Verified Offers, Bank/Brand Actions & Filters
+// OngoingPage.tsx — Live-Synced Verified Ongoing Offers, Bank/Brand Actions & Filters
 // =============================================================================
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
@@ -17,20 +17,25 @@ import {
   matchesFulfillmentChannel,
 } from '../utils/offerFilters';
 import {
-  Flame, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
-  ChevronDown, ChevronLeft, ChevronRight, X, RefreshCw, ExternalLink,
-  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard
+  Calendar, MapPin, Store, Tag, Heart, Share2, Banknote, Bell,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X, RefreshCw, ExternalLink,
+  Building, ShoppingBag, Sparkles, Landmark, Star, ShieldCheck, CreditCard, Info
 } from 'lucide-react';
 
-const API_BASE_URL = '/api';
+// Use VITE_API_URL if set; on localhost default to Express backend on port 3001 so /api never 404s
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL ||
+  (typeof window !== 'undefined' && window.location.hostname === 'localhost'
+    ? 'http://localhost:3001/api'
+    : '/api');
 
 async function parseJsonResponse(response: Response): Promise<any> {
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     const rawText = await response.text();
-    const snippet = rawText.slice(0, 120).replace(/\s+/g, ' ').trim();
+    const snippet = rawText.slice(0, 140).replace(/\s+/g, ' ').trim();
     throw new Error(
-      `Server returned non-JSON response (HTTP ${response.status}). Make sure backend is running on port 3001. (${snippet})`,
+      `Server returned non-JSON response (HTTP ${response.status}). Check that backend is running on port 3001. (${snippet})`,
     );
   }
   return response.json();
@@ -53,6 +58,8 @@ export interface DBPromotion {
   bank_name?: string;
   card_variant?: string;
   source?: string;
+  hasDirectSource?: boolean;
+  linkVerified?: boolean | null;
   clothing_types: string[];
   master_categories: string[];
 }
@@ -89,25 +96,22 @@ function getValidExternalUrl(rawUrl?: string | null): string | null {
   }
 }
 
-function isOfferActiveToday(startDateStr?: string | null, endDateStr?: string | null): boolean {
-  const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const tomorrowBuffer = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+function extractUrlFromText(text?: string | null): string | null {
+  if (!text || typeof text !== 'string') return null;
+  const match = text.match(/https?:\/\/[^\s)\]]+/i);
+  return match ? getValidExternalUrl(match[0]) : null;
+}
 
-  if (endDateStr) {
-    const endDate = new Date(endDateStr);
-    if (!Number.isNaN(endDate.getTime()) && endDate < startOfToday) {
-      return false;
-    }
-  }
-
+function isCurrentOngoingDate(startDateStr?: string | null, endDateStr?: string | null): boolean {
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   if (startDateStr) {
-    const startDate = new Date(startDateStr);
-    if (!Number.isNaN(startDate.getTime()) && startDate > tomorrowBuffer) {
-      return false;
-    }
+    const startIST = new Date(startDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    if (startIST > todayIST) return false;
   }
-
+  if (endDateStr) {
+    const endIST = new Date(endDateStr).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    if (endIST < todayIST) return false;
+  }
   return true;
 }
 
@@ -155,15 +159,15 @@ function extractBankDetails(item: any): { bankName: string; cardVariant: string 
     };
   }
 
-  const haystack = `${item.title || ''} ${item.description || ''} ${item.store_name || ''} ${item.brand_name || ''} ${item.source || ''} ${item.offer_type || ''}`.toLowerCase();
+  const haystack = `${item.title || ''} ${item.description || ''} ${item.store_name || ''} ${item.brand_name || ''} ${item.source || ''} ${item.source_url || ''} ${item.offer_type || ''}`.toLowerCase();
 
   const bankRules: { pattern: RegExp; bankName: string; defaultCard: string }[] = [
-    { pattern: /\bhdfc\b|hdfc-card|hdfc-bank/, bankName: 'HDFC Bank', defaultCard: 'Millennia / Regalia Credit Card' },
-    { pattern: /\bicici\b|icici-card|icici-bank/, bankName: 'ICICI Bank', defaultCard: 'Amazon Pay / Coral Credit Card' },
-    { pattern: /\bsbi\b|sbi-card|sbi-bank/, bankName: 'SBI Card', defaultCard: 'SimplyCLICK / Cashback Card' },
-    { pattern: /\baxis\b|axis-bank/, bankName: 'Axis Bank', defaultCard: 'Flipkart / My Zone Credit Card' },
-    { pattern: /\bkotak\b|kotak-mahindra/, bankName: 'Kotak Mahindra Bank', defaultCard: 'League / 811 Card' },
-    { pattern: /\bidfc\b|idfc-first/, bankName: 'IDFC FIRST Bank', defaultCard: 'Millennia / Select Credit Card' },
+    { pattern: /\bhdfc\b|millennia|regalia/, bankName: 'HDFC Bank', defaultCard: 'Millennia / Regalia Credit Card' },
+    { pattern: /\bicici\b|amazon pay|coral/, bankName: 'ICICI Bank', defaultCard: 'Amazon Pay / Coral Credit Card' },
+    { pattern: /\bsbi\b|simplyclick/, bankName: 'SBI Card', defaultCard: 'SimplyCLICK / Cashback Card' },
+    { pattern: /\baxis\b|flipkart|my zone/, bankName: 'Axis Bank', defaultCard: 'Flipkart / My Zone Credit Card' },
+    { pattern: /\bkotak\b/, bankName: 'Kotak Mahindra Bank', defaultCard: 'League / 811 Card' },
+    { pattern: /\bidfc\b/, bankName: 'IDFC FIRST Bank', defaultCard: 'Millennia / Select Credit Card' },
     { pattern: /\bindusind\b/, bankName: 'IndusInd Bank', defaultCard: 'Legend / Platinum Card' },
     { pattern: /\bhsbc\b/, bankName: 'HSBC Bank', defaultCard: 'Cashback / Live+ Credit Card' },
     { pattern: /\bamex\b|\bamerican express\b/, bankName: 'American Express', defaultCard: 'Membership Rewards Card' },
@@ -187,7 +191,24 @@ function extractBankDetails(item: any): { bankName: string; cardVariant: string 
 
 function parseDatabasePromotion(item: any): DBPromotion {
   const title = item.title || '';
-  const desc = item.description || '';
+  const rawDesc = String(item.description || '');
+  const embeddedUrl = extractUrlFromText(rawDesc);
+
+  const isReachableFromTag = /\[Link reachable\]/i.test(rawDesc);
+  const isUnreachableFromTag = /\[Link unreachable\]/i.test(rawDesc);
+  const linkVerified =
+    typeof item.link_verified === 'boolean'
+      ? item.link_verified
+      : isReachableFromTag
+        ? true
+        : isUnreachableFromTag
+          ? false
+          : null;
+
+  const cleanDesc = rawDesc
+    .replace(/\s*\[Link (?:reachable|unreachable)\]\s*/gi, ' ')
+    .replace(/\s*\]+\]/gi, '')
+    .trim();
 
   const stores: any[] = Array.isArray(item.stores) ? item.stores : [];
   const brands: any[] = Array.isArray(item.brands) ? item.brands : [];
@@ -227,10 +248,10 @@ function parseDatabasePromotion(item: any): DBPromotion {
         ? 'both'
         : 'offline';
 
-  // Extract real product types strictly from DB joins, sub_category, title, and description
+  // Extract real product subcategories strictly from DB joins, sub_category, title, and description
   const clothingTypes = extractRealProductSubcategories(
     title,
-    desc,
+    cleanDesc,
     clothingCategories,
     item.sub_category || '',
   );
@@ -238,7 +259,7 @@ function parseDatabasePromotion(item: any): DBPromotion {
   // Infer exact master categories ('men' | 'women' | 'kids') strictly from offer content
   const masterCategories = inferMasterCategoriesFromOffer(
     title,
-    desc,
+    cleanDesc,
     clothingCategories,
     item.sub_category || '',
     clothingTypes,
@@ -256,7 +277,13 @@ function parseDatabasePromotion(item: any): DBPromotion {
   else if (dv) discountLabel = dv;
   else if (item.discount_percentage) discountLabel = `${item.discount_percentage}% Off`;
   else if (item.discount_flat) discountLabel = `₹${item.discount_flat} Off`;
-  else discountLabel = 'Live Deal';
+  else discountLabel = 'Ongoing Deal';
+
+  const directSourceUrl =
+    getValidExternalUrl(item.source_url) ??
+    getValidExternalUrl(item.url) ??
+    getValidExternalUrl(item.source) ??
+    embeddedUrl;
 
   return {
     id: String(item.id),
@@ -264,7 +291,7 @@ function parseDatabasePromotion(item: any): DBPromotion {
     store_name: storeName,
     locality,
     title,
-    description: desc,
+    description: cleanDesc || title,
     start_date: item.start_date,
     end_date: item.end_date,
     channel,
@@ -275,11 +302,55 @@ function parseDatabasePromotion(item: any): DBPromotion {
     bank_name: bankName,
     card_variant: cardVariant,
     source:
-      getValidExternalUrl(item.source) ??
-      `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} offer`)}`,
+      directSourceUrl ??
+      `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} ongoing sale`)}`,
+    hasDirectSource: Boolean(directSourceUrl),
+    linkVerified,
     clothing_types: clothingTypes,
     master_categories: masterCategories,
   };
+}
+
+function OfferSourceBadge({ promo, compact = false }: { promo: DBPromotion; compact?: boolean }) {
+  if (!promo.source) return null;
+
+  const isDirect = Boolean(promo.hasDirectSource);
+  const isUnreachable = promo.linkVerified === false;
+
+  const label = !isDirect
+    ? 'Search Source'
+    : isUnreachable
+      ? 'Link Unverified'
+      : compact
+        ? 'Source'
+        : 'Verified Source';
+
+  const titleText = !isDirect
+    ? 'No direct article URL saved — search Google to verify'
+    : promo.linkVerified === true
+      ? 'Reachable source link verified during sync'
+      : isUnreachable
+        ? 'Source link did not respond with HTTP 200 during sync'
+        : 'Open source article';
+
+  const colorClasses = !isDirect
+    ? 'text-gray-600 bg-gray-100 border-gray-200 hover:bg-gray-200'
+    : isUnreachable
+      ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+      : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100';
+
+  return (
+    <a
+      href={promo.source}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      title={titleText}
+      className={`inline-flex items-center gap-0.5 text-[9px] font-semibold border px-1.5 py-0.5 rounded transition-colors ${colorClasses}`}
+    >
+      {label} <ExternalLink className="w-2.5 h-2.5" />
+    </a>
+  );
 }
 
 function FilterPopover({
@@ -404,7 +475,7 @@ export default function OngoingPage() {
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const loadVerifiedOffers = useCallback(async () => {
+  const loadOngoingOffers = useCallback(async () => {
     const response = await fetch(`${API_BASE_URL}/offers?status=ongoing&verifiedOnly=true&limit=500`);
     const json = await parseJsonResponse(response);
     if (!response.ok) {
@@ -417,13 +488,13 @@ export default function OngoingPage() {
         (p: DBPromotion) =>
           !isBlocked(p.brand_name) &&
           !isBlocked(p.store_name) &&
-          isOfferActiveToday(p.start_date, p.end_date),
+          isCurrentOngoingDate(p.start_date, p.end_date),
       );
     setFetchedPromotions(mapped);
     return mapped;
   }, []);
 
-  const triggerLiveSync = useCallback(async () => {
+  const handleSyncOngoingLive = useCallback(async () => {
     setSyncingLive(true);
     setSyncError(null);
     try {
@@ -434,27 +505,44 @@ export default function OngoingPage() {
       });
       const json = await parseJsonResponse(res);
       if (!res.ok || !json.success) {
-        throw new Error(json.details || json.error || 'Live sync failed');
+        throw new Error(json.details || json.error || 'Ongoing live sync failed');
       }
+
       setLastSyncedAt(json.syncedAt || new Date().toISOString());
-      await loadVerifiedOffers();
-      await fetchPromotions();
+
+      // Hydrate directly if backend returns synced offers; otherwise reload from GET /offers
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        const mapped = json.data
+          .map((item: any) => parseDatabasePromotion(item))
+          .filter(
+            (p: DBPromotion) =>
+              !isBlocked(p.brand_name) &&
+              !isBlocked(p.store_name) &&
+              isCurrentOngoingDate(p.start_date, p.end_date),
+          );
+        setFetchedPromotions(mapped);
+      } else {
+        await loadOngoingOffers();
+      }
+
+      // Refresh global store in the background without blocking UI completion
+      void fetchPromotions();
     } catch (err: any) {
-      console.error('Live sync error:', err);
-      setSyncError(err.message || 'Unable to sync live offers right now');
+      console.error('Ongoing live sync error:', err);
+      setSyncError(err.message || 'Unable to sync live ongoing offers right now');
     } finally {
       setSyncingLive(false);
     }
-  }, [loadVerifiedOffers, fetchPromotions]);
+  }, [loadOngoingOffers, fetchPromotions]);
 
   useEffect(() => {
     let isMounted = true;
     const init = async () => {
       setLoading(true);
       try {
-        const verified = await loadVerifiedOffers();
+        const verified = await loadOngoingOffers();
         if (isMounted && verified.length === 0) {
-          await triggerLiveSync();
+          await handleSyncOngoingLive();
         }
       } catch (err: any) {
         console.error('Failed to load live ongoing sales:', err);
@@ -472,7 +560,7 @@ export default function OngoingPage() {
     return () => {
       isMounted = false;
     };
-  }, [loadVerifiedOffers, triggerLiveSync]);
+  }, [loadOngoingOffers, handleSyncOngoingLive]);
 
   const dbPromotions = fetchedPromotions;
 
@@ -483,11 +571,32 @@ export default function OngoingPage() {
   const [showPhoneModal, setShowPhoneModal] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [pendingReminderPromo, setPendingReminderPromo] = useState<DBPromotion | null>(null);
+  const [selectedOfferModal, setSelectedOfferModal] = useState<DBPromotion | null>(null);
 
   const [microLocationFilters, setMicroLocationFilters] = useState<string[]>([]);
   const [brandStoreFilters, setBrandStoreFilters] = useState<string[]>([]);
   const [bankOfferFilters, setBankOfferFilters] = useState<string[]>([]);
   const [myCardsOnly, setMyCardsOnly] = useState(false);
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+
+  const toggleCardOffers = useCallback((cardKey: string) => {
+    setExpandedCards((prev) => ({
+      ...prev,
+      [cardKey]: !prev[cardKey],
+    }));
+  }, []);
+
+  // Close offer details modal on Escape key
+  useEffect(() => {
+    if (!selectedOfferModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedOfferModal(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedOfferModal]);
 
   const query = searchQuery.toLowerCase().trim();
 
@@ -557,7 +666,7 @@ export default function OngoingPage() {
   );
 
   const filteredDB = useMemo(() => {
-    let result = dbPromotions.filter((p) => isOfferActiveToday(p.start_date, p.end_date));
+    let result = dbPromotions.filter((p) => isCurrentOngoingDate(p.start_date, p.end_date));
 
     if (query) {
       result = result.filter((p) =>
@@ -739,7 +848,7 @@ export default function OngoingPage() {
     (name: string) => {
       requireAuthAction(() => {
         window.open(
-          `https://wa.me/?text=${encodeURIComponent(`Check out live ongoing offers at ${name}`)}`,
+          `https://wa.me/?text=${encodeURIComponent(`Check out ongoing offers at ${name}`)}`,
           '_blank',
         );
       });
@@ -769,9 +878,9 @@ export default function OngoingPage() {
     <div className="pb-8">
       <div className="flex items-center justify-between gap-2 mb-2 mt-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <Flame className="w-5 h-5 text-purple-600" />
+          <Calendar className="w-5 h-5 text-emerald-600" />
           <h2 className="text-lg font-bold text-gray-900">Ongoing Sales</h2>
-          <span className="text-xs text-purple-700 bg-purple-50 rounded-full px-2 py-0.5 font-semibold">
+          <span className="text-xs text-emerald-700 bg-emerald-50 rounded-full px-2 py-0.5 font-semibold">
             {fulfillment === 'banks'
               ? `${bankCardsData.reduce((acc, grp) => acc + grp.length, 0)} bank offers`
               : `${filteredDB.length} live events`}
@@ -780,9 +889,9 @@ export default function OngoingPage() {
 
         <button
           type="button"
-          onClick={triggerLiveSync}
+          onClick={handleSyncOngoingLive}
           disabled={syncingLive}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-60 transition-colors shadow-sm"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60 transition-colors shadow-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin' : ''}`} />
           {syncingLive ? 'Fetching Live Sources...' : 'Sync Live Offers'}
@@ -791,7 +900,7 @@ export default function OngoingPage() {
 
       <p className="text-xs text-gray-500 flex items-center gap-1.5 mb-3 flex-wrap">
         <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-        <span>Live-fetched &amp; source-verified offers active today</span>
+        <span>Headline-grounded live ongoing clothing &amp; retail offers · Saved in Neon DB</span>
         {lastSyncedAt && (
           <span className="text-gray-400">
             · Synced {new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
@@ -995,8 +1104,8 @@ export default function OngoingPage() {
 
       {(loading || syncingLive) && dbPromotions.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 gap-3">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-700"></div>
-          <p className="text-xs text-gray-500">Fetching live offers from actual sources...</p>
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-700"></div>
+          <p className="text-xs text-gray-500">Fetching ongoing clothing &amp; bank offers...</p>
         </div>
       ) : (
         <>
@@ -1006,11 +1115,11 @@ export default function OngoingPage() {
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Landmark className="w-12 h-12 text-gray-300 mb-3" />
                   <p className="text-sm text-gray-400 font-medium">
-                    No live bank offers match your current filters.
+                    No ongoing bank offers match your current filters.
                   </p>
                   <button
                     type="button"
-                    onClick={triggerLiveSync}
+                    onClick={handleSyncOngoingLive}
                     className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700"
                   >
                     Refresh Bank &amp; Store Offers
@@ -1023,6 +1132,12 @@ export default function OngoingPage() {
                   const uniqueCards = Array.from(
                     new Set(promos.map((p) => p.card_variant).filter(Boolean)),
                   );
+
+                  const bankKey = `bank-${bankName}`;
+                  const isExpanded = Boolean(expandedCards[bankKey]);
+                  const hasOverflowOffers = promos.length > 3;
+                  const visibleBankOffers =
+                    hasOverflowOffers && !isExpanded ? promos.slice(0, 2) : promos;
 
                   const isBankWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
@@ -1043,7 +1158,7 @@ export default function OngoingPage() {
                         <div className="flex-1 min-w-0">
                           <h4 className="text-sm font-bold text-gray-900">{bankName}</h4>
                           <p className="text-[11px] text-gray-500">
-                            {promos.length} live {promos.length === 1 ? 'offer' : 'offers'}
+                            {promos.length} ongoing {promos.length === 1 ? 'offer' : 'offers'}
                             {uniqueCards.length > 0 && ` · ${uniqueCards.join(', ')}`}
                           </p>
                         </div>
@@ -1086,7 +1201,7 @@ export default function OngoingPage() {
 
                       <div className="border-t border-gray-100 p-3">
                         <div className="space-y-1.5">
-                          {promos.map((p) => {
+                          {visibleBankOffers.map((p) => {
                             const isOfferWishlisted = wishlistedItems.some(
                               (w) => String(w.id) === String(p.id),
                             );
@@ -1121,24 +1236,23 @@ export default function OngoingPage() {
                                       {p.description}
                                     </p>
                                   )}
-                                  <span className="text-gray-500">
-                                    Valid on {p.store_name} · {p.locality}
-                                    {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
-                                  </span>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-gray-500">
+                                      Valid on {p.store_name} · {p.locality} · Ends {formatDate(p.end_date)}
+                                      {catLabels.length > 0 && ` · ${catLabels.join(', ')}`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedOfferModal(p)}
+                                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-blue-700 hover:text-blue-900 underline"
+                                    >
+                                      More info
+                                    </button>
+                                  </div>
                                 </div>
 
                                 <div className="flex items-center gap-1.5 flex-shrink-0">
-                                  {p.source && (
-                                    <a
-                                      href={p.source}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      onClick={(e) => e.stopPropagation()}
-                                      className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded hover:bg-emerald-100"
-                                    >
-                                      Source <ExternalLink className="w-2.5 h-2.5" />
-                                    </a>
-                                  )}
+                                  <OfferSourceBadge promo={p} compact />
                                   <button
                                     type="button"
                                     onClick={() => handleWishlistToggle(p.id)}
@@ -1178,6 +1292,25 @@ export default function OngoingPage() {
                               </div>
                             );
                           })}
+
+                          {hasOverflowOffers && (
+                            <button
+                              type="button"
+                              onClick={() => toggleCardOffers(bankKey)}
+                              className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-blue-700 bg-white hover:bg-blue-50 border border-blue-200 transition-colors flex items-center justify-center gap-1"
+                            >
+                              {isExpanded ? (
+                                <>
+                                  Show Less <ChevronUp className="w-3.5 h-3.5" />
+                                </>
+                              ) : (
+                                <>
+                                  Show All ({promos.length - 2} more offers){' '}
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1192,7 +1325,7 @@ export default function OngoingPage() {
               {brandCardsData.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Sparkles className="w-12 h-12 text-gray-300 mb-3" />
-                  <p className="text-sm text-gray-400 font-medium">No live brands found.</p>
+                  <p className="text-sm text-gray-400 font-medium">No ongoing brands found.</p>
                 </div>
               ) : (
                 brandCardsData.map((promos, idx) => {
@@ -1202,6 +1335,12 @@ export default function OngoingPage() {
                     brandName,
                   )}&background=9333ea&color=fff&size=120&bold=true`;
                   const allTypes = getFilteredCardTypes(promos);
+
+                  const brandKey = `brand-${brandName}`;
+                  const isExpanded = Boolean(expandedCards[brandKey]);
+                  const hasOverflowOffers = promos.length > 3;
+                  const visibleBrandOffers =
+                    hasOverflowOffers && !isExpanded ? promos.slice(0, 2) : promos;
 
                   const isBrandWishlisted = wishlistedItems.some(
                     (w) => String(w.id) === String(firstPromo.id),
@@ -1263,7 +1402,7 @@ export default function OngoingPage() {
                       </div>
 
                       <div className="mt-3 space-y-1.5 border-t border-gray-100 pt-3">
-                        {promos.map((p) => {
+                        {visibleBrandOffers.map((p) => {
                           const isOfferWishlisted = wishlistedItems.some(
                             (w) => String(w.id) === String(p.id),
                           );
@@ -1284,22 +1423,21 @@ export default function OngoingPage() {
                               <Sparkles className="w-3 h-3 text-purple-500 mt-0.5" />
                               <div className="flex-1 min-w-0">
                                 <p className="text-[11px] font-semibold text-gray-800">{p.title}</p>
-                                {catLabels.length > 0 && (
-                                  <span className="inline-block text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5 mt-0.5 mr-1.5">
-                                    {catLabels.join(' · ')}
-                                  </span>
-                                )}
-                                {p.source && (
-                                  <a
-                                    href={p.source}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex items-center gap-1 text-[9px] font-semibold text-emerald-700 hover:underline mt-0.5"
+                                <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                                  {catLabels.length > 0 && (
+                                    <span className="text-[9px] font-semibold text-purple-700 bg-purple-100/80 rounded px-1.5 py-0.5">
+                                      {catLabels.join(' · ')}
+                                    </span>
+                                  )}
+                                  <OfferSourceBadge promo={p} />
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedOfferModal(p)}
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-purple-700 hover:text-purple-900 underline"
                                   >
-                                    Verified Source <ExternalLink className="w-2.5 h-2.5" />
-                                  </a>
-                                )}
+                                    More info
+                                  </button>
+                                </div>
                               </div>
 
                               <div className="flex items-center gap-1.5">
@@ -1335,13 +1473,37 @@ export default function OngoingPage() {
                                     }`}
                                   />
                                 </button>
-                                <span className="text-[10px] font-bold text-purple-700 bg-purple-100 rounded px-1.5 py-0.5">
-                                  {p.discountLabel}
-                                </span>
+                                <div className="text-right">
+                                  <span className="text-[10px] font-bold text-purple-700 bg-purple-100 rounded px-1.5 py-0.5 block">
+                                    {p.discountLabel}
+                                  </span>
+                                  <span className="text-[9px] text-gray-400 mt-0.5 block">
+                                    Ends {formatDate(p.end_date)}
+                                  </span>
+                                </div>
                               </div>
                             </div>
                           );
                         })}
+
+                        {hasOverflowOffers && (
+                          <button
+                            type="button"
+                            onClick={() => toggleCardOffers(brandKey)}
+                            className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-purple-700 bg-white hover:bg-purple-50 border border-purple-200 transition-colors flex items-center justify-center gap-1"
+                          >
+                            {isExpanded ? (
+                              <>
+                                Show Less <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                Show All ({promos.length - 2} more offers){' '}
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1354,9 +1516,9 @@ export default function OngoingPage() {
             <div>
               {storeCardsData.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <Flame className="w-12 h-12 text-gray-300 mb-3" />
+                  <Calendar className="w-12 h-12 text-gray-300 mb-3" />
                   <p className="text-sm text-gray-400 font-medium">
-                    No active live sales match your category/filters
+                    No ongoing sales match your category/filters
                   </p>
                 </div>
               ) : (
@@ -1372,6 +1534,12 @@ export default function OngoingPage() {
 
                     const nonBankOffers = promos.filter((p) => !p.bank_name);
                     const storeOffers = nonBankOffers.length > 0 ? nonBankOffers : promos;
+
+                    const storeKey = `store-${storeName}-${locality}`;
+                    const isExpanded = Boolean(expandedCards[storeKey]);
+                    const hasOverflowOffers = storeOffers.length > 3;
+                    const visibleStoreOffers =
+                      hasOverflowOffers && !isExpanded ? storeOffers.slice(0, 2) : storeOffers;
 
                     const isStoreWishlisted = wishlistedItems.some(
                       (w) => String(w.id) === String(firstPromo.id),
@@ -1394,8 +1562,8 @@ export default function OngoingPage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <h4 className="text-sm font-bold text-gray-900">{storeName}</h4>
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700">
-                                🔥 Live Sale
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                                🔴 Live Now
                               </span>
                             </div>
                             <p className="flex items-center gap-1 text-[11px] text-gray-500 mt-0.5">
@@ -1459,7 +1627,7 @@ export default function OngoingPage() {
 
                         {storeOffers.length > 0 && (
                           <div className="px-3 pb-2 border-t border-gray-100 pt-2 space-y-1.5">
-                            {storeOffers.map((so) => {
+                            {visibleStoreOffers.map((so) => {
                               const isOfferWishlisted = wishlistedItems.some(
                                 (w) => String(w.id) === String(so.id),
                               );
@@ -1491,17 +1659,14 @@ export default function OngoingPage() {
                                           {catLabels.join(' · ')}
                                         </span>
                                       )}
-                                      {so.source && (
-                                        <a
-                                          href={so.source}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          onClick={(e) => e.stopPropagation()}
-                                          className="inline-flex items-center gap-1 text-[9px] font-semibold text-emerald-700 hover:underline"
-                                        >
-                                          Verify on Source <ExternalLink className="w-2.5 h-2.5" />
-                                        </a>
-                                      )}
+                                      <OfferSourceBadge promo={so} />
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedOfferModal(so)}
+                                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-purple-700 hover:text-purple-900 underline"
+                                      >
+                                        More info
+                                      </button>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-2">
@@ -1550,13 +1715,32 @@ export default function OngoingPage() {
                                         {so.discountLabel}
                                       </span>
                                       <span className="text-[9px] text-gray-400 mt-0.5 block">
-                                        {so.end_date ? `Ends ${formatDate(so.end_date)}` : 'Live Now'}
+                                        Ends {formatDate(so.end_date)}
                                       </span>
                                     </div>
                                   </div>
                                 </div>
                               );
                             })}
+
+                            {hasOverflowOffers && (
+                              <button
+                                type="button"
+                                onClick={() => toggleCardOffers(storeKey)}
+                                className="w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold text-purple-700 bg-white hover:bg-purple-50 border border-purple-200 transition-colors flex items-center justify-center gap-1"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    Show Less <ChevronUp className="w-3.5 h-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    Show All ({storeOffers.length - 2} more offers){' '}
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </>
+                                )}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1567,6 +1751,202 @@ export default function OngoingPage() {
             </div>
           )}
         </>
+      )}
+
+      {/* Offer Details Modal ("More info") */}
+      {selectedOfferModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setSelectedOfferModal(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-purple-100"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 p-4 border-b border-gray-100 bg-gradient-to-r from-purple-50 to-emerald-50">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap mb-1">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    🔴 Live Ongoing Offer
+                  </span>
+                  <span className="text-xs font-bold text-purple-700 bg-purple-100 px-2 py-0.5 rounded">
+                    {selectedOfferModal.discountLabel}
+                  </span>
+                </div>
+                <h3 className="text-base font-bold text-gray-900 leading-snug">
+                  {selectedOfferModal.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOfferModal(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-white/80 transition-colors"
+                aria-label="Close Offer Details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-gray-400 mb-1 flex items-center gap-1">
+                  <Info className="w-3.5 h-3.5 text-purple-500" /> Offer Description
+                </p>
+                <p className="text-xs text-gray-700 leading-relaxed whitespace-pre-line bg-gray-50 p-3 rounded-xl border border-gray-100">
+                  {selectedOfferModal.description}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Store / Brand</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.store_name}
+                    {selectedOfferModal.brand_name &&
+                    selectedOfferModal.brand_name !== selectedOfferModal.store_name
+                      ? ` (${selectedOfferModal.brand_name})`
+                      : ''}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Location &amp; Channel</span>
+                  <span className="font-bold text-gray-800 capitalize">
+                    {selectedOfferModal.locality} · {selectedOfferModal.channel}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Validity Period</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.start_date
+                      ? `${formatDate(selectedOfferModal.start_date)} – `
+                      : 'Active till '}
+                    {formatDate(selectedOfferModal.end_date)}
+                  </span>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-purple-50/60 border border-purple-100">
+                  <span className="text-[10px] font-semibold text-gray-400 block">Minimum Spend</span>
+                  <span className="font-bold text-gray-800">
+                    {selectedOfferModal.threshold > 0
+                      ? `₹${selectedOfferModal.threshold.toLocaleString('en-IN')}`
+                      : 'No minimum spend specified'}
+                  </span>
+                </div>
+              </div>
+
+              {selectedOfferModal.bank_name && (
+                <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-100 flex items-center gap-2 text-xs">
+                  <Landmark className="w-4 h-4 text-blue-700 flex-shrink-0" />
+                  <div>
+                    <span className="font-bold text-blue-900">{selectedOfferModal.bank_name}</span>
+                    {selectedOfferModal.card_variant && (
+                      <span className="text-blue-700"> · {selectedOfferModal.card_variant}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(selectedOfferModal.master_categories.length > 0 ||
+                selectedOfferModal.clothing_types.length > 0) && (
+                <div>
+                  <span className="text-[10px] font-semibold text-gray-400 block mb-1">
+                    Applicable Categories &amp; Clothing Types
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedOfferModal.master_categories.map((cat) => (
+                      <span
+                        key={cat}
+                        className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-purple-100 text-purple-800"
+                      >
+                        {cat}
+                      </span>
+                    ))}
+                    {selectedOfferModal.clothing_types.map((ct) => (
+                      <span
+                        key={ct}
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-700"
+                      >
+                        {ct}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-1">
+                <OfferSourceBadge promo={selectedOfferModal} />
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex items-center justify-between gap-2 p-3.5 border-t border-gray-100 bg-gray-50">
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const isSaved = wishlistedItems.some(
+                    (w) => String(w.id) === String(selectedOfferModal.id),
+                  );
+                  const isReminded = activeReminders.some(
+                    (r) => String(r.id) === String(selectedOfferModal.id),
+                  );
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleWishlistToggle(selectedOfferModal.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          isSaved
+                            ? 'bg-pink-50 text-pink-600 border-pink-200'
+                            : 'bg-white text-gray-700 border-gray-200 hover:bg-pink-50 hover:text-pink-600'
+                        }`}
+                      >
+                        <Heart className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
+                        {isSaved ? 'Saved' : 'Save'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleReminderToggle(selectedOfferModal.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          isReminded
+                            ? 'bg-purple-50 text-purple-600 border-purple-200'
+                            : 'bg-white text-gray-700 border-gray-200 hover:bg-purple-50 hover:text-purple-600'
+                        }`}
+                      >
+                        <Bell className={`w-3.5 h-3.5 ${isReminded ? 'fill-current' : ''}`} />
+                        {isReminded ? 'Reminder On' : 'Remind Me'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleShareClick(
+                            `${selectedOfferModal.store_name} - ${selectedOfferModal.title}`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-gray-700 border border-gray-200 hover:bg-green-50 hover:text-green-600 transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        Share
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedOfferModal(null)}
+                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 text-white hover:bg-purple-700 transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showPhoneModal && (
