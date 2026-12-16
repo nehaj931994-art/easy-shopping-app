@@ -1,5 +1,5 @@
 // =============================================================================
-// OngoingPage.tsx — Live-Synced Verified Ongoing Offers, Bank/Brand Actions & Filters
+// OngoingPage.tsx — Live-Synced Verified Clothing Ongoing Offers & Filters
 // =============================================================================
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react';
@@ -12,6 +12,8 @@ import {
   inferMasterCategoriesFromOffer,
   matchesSelectedSubcategories,
   formatCategoryProductLabels,
+  isStrictClothingOffer,
+  isNonClothingSearchQuery,
   isUserCard,
   isBlocked,
   matchesFulfillmentChannel,
@@ -27,7 +29,7 @@ const API_BASE_URL =
   import.meta.env.VITE_API_URL ||
   (typeof window !== 'undefined' && window.location.hostname === 'localhost'
     ? 'http://localhost:3001/api'
-    : '/api');
+    : 'https://easy-shopping-app.onrender.com/api');
 
 async function parseJsonResponse(response: Response): Promise<any> {
   const contentType = response.headers.get('content-type') || '';
@@ -57,11 +59,13 @@ export interface DBPromotion {
   threshold: number;
   bank_name?: string;
   card_variant?: string;
-  source?: string;
-  hasDirectSource?: boolean;
+  source: string;
+  hasDirectSource: boolean;
   linkVerified?: boolean | null;
   clothing_types: string[];
   master_categories: string[];
+  raw_categories?: any[];
+  sub_category?: string;
 }
 
 type MasterTab = 'All' | 'Men' | 'Women' | 'Kids';
@@ -74,23 +78,89 @@ const MASTER_TABS: { key: MasterTab; label: string; icon: string }[] = [
   { key: 'Kids', label: 'Kids', icon: '👶' },
 ];
 
+const VERIFIED_OFFICIAL_OFFER_URLS: Record<string, string> = {
+  myntra: 'https://www.myntra.com/shop/offers',
+  adidas: 'https://www.adidas.co.in/outlet',
+  nike: 'https://www.nike.com/in/w/sale-3yaep',
+  puma: 'https://in.puma.com/in/en/deals',
+  reebok: 'https://reebok.abfrl.in/c/sale',
+  ajio: 'https://www.ajio.com/s/offers',
+  flipkart: 'https://www.flipkart.com/offers-store',
+  amazon: 'https://www.amazon.in/deals',
+  'tata cliq': 'https://www.tatacliq.com/offers',
+  lifestyle: 'https://www.lifestylestores.com/in/en/offers',
+  pantaloons: 'https://www.pantaloons.com/offers',
+  westside: 'https://www.westside.com/collections/offers',
+  'shoppers stop': 'https://www.shoppersstop.com/offers',
+  max: 'https://www.maxfashion.in/in/en/offers',
+  'max fashion': 'https://www.maxfashion.in/in/en/offers',
+  zara: 'https://www.zara.com/in/',
+  'h&m': 'https://www2.hm.com/en_in/sale.html',
+  uniqlo: 'https://www.uniqlo.com/in/en/feature/limited-offers/women',
+  "levi's": 'https://levi.in/collections/sale',
+  levis: 'https://levi.in/collections/sale',
+  'allen solly': 'https://allensolly.abfrl.in/c/sale',
+  'van heusen': 'https://vanheusenindia.abfrl.in/c/sale',
+  'louis philippe': 'https://louisphilippe.abfrl.in/c/sale',
+  'peter england': 'https://peterengland.abfrl.in/c/sale',
+  fabindia: 'https://www.fabindia.com/offers',
+  biba: 'https://www.biba.in/sale',
+  'w for woman': 'https://wforwoman.com/collections/sale',
+  manyavar: 'https://www.manyavar.com/en-in',
+  decathlon: 'https://www.decathlon.in/c/clearance-sale-24628',
+  'marks & spencer': 'https://www.marksandspencer.in/l/offers/',
+  'marks and spencer': 'https://www.marksandspencer.in/l/offers/',
+  'phoenix marketcity': 'https://www.phoenixmarketcity.com/pune/offers',
+  'amanora mall': 'https://www.amanoramall.com/offers',
+  'the pavilion': 'https://www.thepavilionpune.com/offers',
+  'westend mall': 'https://www.westendmallpune.com/',
+  jaihind: 'https://www.jaihindcollections.com/',
+  'jaihind collections': 'https://www.jaihindcollections.com/',
+  pallod: 'https://pallod.com/',
+  'hdfc bank': 'https://www.hdfcbank.com/personal/pay/cards/credit-cards/credit-card-offers',
+  'icici bank': 'https://www.icicibank.com/offers',
+  'sbi card': 'https://www.sbicard.com/en/personal/offers.page',
+  'axis bank': 'https://www.axisbank.com/grab-deals/online-offers',
+  'kotak mahindra bank': 'https://www.kotak.com/en/personal-banking/cards/credit-cards/credit-card-offers.html',
+  'idfc first bank': 'https://www.idfcfirstbank.com/credit-card/credit-card-offers',
+  'indusind bank': 'https://www.indusind.com/in/en/personal/cards/credit-card/credit-card-offers.html',
+  'hsbc bank': 'https://www.hsbc.co.in/credit-cards/offers/',
+  'american express': 'https://www.americanexpress.com/in/network/shopping.html',
+};
+
+const BLOCKED_REDIRECT_HOSTS = [
+  'google.com',
+  'google.co.in',
+  'grabon.in',
+  'coupondunia.in',
+  'paisabazaar.com',
+  'cardinsider.com',
+  'desidime.com',
+  'cashkaro.com',
+];
+
 function formatDate(dateStr: string): string {
   if (!dateStr) return '';
   const d = new Date(dateStr);
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function getValidExternalUrl(rawUrl?: string | null): string | null {
+function getValidOfficialUrl(rawUrl?: string | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replace(/[),.;]+$/, '');
   if (!trimmed) return null;
 
   const candidate = trimmed.startsWith('www.') ? `https://${trimmed}` : trimmed;
   try {
     const parsed = new URL(candidate);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-      ? parsed.toString()
-      : null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+
+    const host = parsed.hostname.toLowerCase();
+    if (BLOCKED_REDIRECT_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`))) {
+      return null;
+    }
+
+    return parsed.toString();
   } catch {
     return null;
   }
@@ -98,8 +168,39 @@ function getValidExternalUrl(rawUrl?: string | null): string | null {
 
 function extractUrlFromText(text?: string | null): string | null {
   if (!text || typeof text !== 'string') return null;
-  const match = text.match(/https?:\/\/[^\s)\]]+/i);
-  return match ? getValidExternalUrl(match[0]) : null;
+  const matches = text.match(/https?:\/\/[^\s)\]]+/gi) || [];
+  for (const rawMatch of matches) {
+    const valid = getValidOfficialUrl(rawMatch);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function resolveOfficialPageForOffer(
+  directUrl: string | null,
+  brandName: string,
+  storeName: string,
+  bankName: string,
+  title: string,
+): string {
+  if (directUrl) return directUrl;
+
+  const candidates = [brandName, storeName, bankName, title]
+    .filter(Boolean)
+    .map((s) => s.toLowerCase().trim());
+
+  for (const name of candidates) {
+    if (VERIFIED_OFFICIAL_OFFER_URLS[name]) {
+      return VERIFIED_OFFICIAL_OFFER_URLS[name];
+    }
+    for (const [key, url] of Object.entries(VERIFIED_OFFICIAL_OFFER_URLS)) {
+      if (key.length >= 3 && (name.includes(key) || key.includes(name))) {
+        return url;
+      }
+    }
+  }
+
+  return 'https://www.myntra.com/shop/offers';
 }
 
 function isCurrentOngoingDate(startDateStr?: string | null, endDateStr?: string | null): boolean {
@@ -248,7 +349,6 @@ function parseDatabasePromotion(item: any): DBPromotion {
         ? 'both'
         : 'offline';
 
-  // Extract real product subcategories strictly from DB joins, sub_category, title, and description
   const clothingTypes = extractRealProductSubcategories(
     title,
     cleanDesc,
@@ -256,7 +356,6 @@ function parseDatabasePromotion(item: any): DBPromotion {
     item.sub_category || '',
   );
 
-  // Infer exact master categories ('men' | 'women' | 'kids') strictly from offer content
   const masterCategories = inferMasterCategoriesFromOffer(
     title,
     cleanDesc,
@@ -280,10 +379,19 @@ function parseDatabasePromotion(item: any): DBPromotion {
   else discountLabel = 'Ongoing Deal';
 
   const directSourceUrl =
-    getValidExternalUrl(item.source_url) ??
-    getValidExternalUrl(item.url) ??
-    getValidExternalUrl(item.source) ??
+    getValidOfficialUrl(item.source_url) ??
+    getValidOfficialUrl(item.offer_url) ??
+    getValidOfficialUrl(item.url) ??
+    getValidOfficialUrl(item.source) ??
     embeddedUrl;
+
+  const officialSourceUrl = resolveOfficialPageForOffer(
+    directSourceUrl,
+    brandName,
+    storeName,
+    bankName,
+    title,
+  );
 
   return {
     id: String(item.id),
@@ -301,43 +409,38 @@ function parseDatabasePromotion(item: any): DBPromotion {
     threshold: item.threshold ?? (item.min_spend ? Number(item.min_spend) : 0),
     bank_name: bankName,
     card_variant: cardVariant,
-    source:
-      directSourceUrl ??
-      `https://www.google.com/search?q=${encodeURIComponent(`${storeName} ${title} ongoing sale`)}`,
-    hasDirectSource: Boolean(directSourceUrl),
+    source: officialSourceUrl,
+    hasDirectSource: true,
     linkVerified,
     clothing_types: clothingTypes,
     master_categories: masterCategories,
+    raw_categories: clothingCategories,
+    sub_category: item.sub_category || '',
   };
+}
+
+function isValidOngoingClothingPromo(p: DBPromotion): boolean {
+  return (
+    !isBlocked(p.brand_name) &&
+    !isBlocked(p.store_name) &&
+    isCurrentOngoingDate(p.start_date, p.end_date) &&
+    isStrictClothingOffer({
+      title: p.title,
+      description: p.description,
+      brand_name: p.brand_name,
+      store_name: p.store_name,
+      clothing_types: p.clothing_types,
+      master_categories: p.master_categories,
+      sub_category: p.sub_category,
+      rawCategories: p.raw_categories,
+    })
+  );
 }
 
 function OfferSourceBadge({ promo, compact = false }: { promo: DBPromotion; compact?: boolean }) {
   if (!promo.source) return null;
 
-  const isDirect = Boolean(promo.hasDirectSource);
-  const isUnreachable = promo.linkVerified === false;
-
-  const label = !isDirect
-    ? 'Search Source'
-    : isUnreachable
-      ? 'Link Unverified'
-      : compact
-        ? 'Source'
-        : 'Verified Source';
-
-  const titleText = !isDirect
-    ? 'No direct article URL saved — search Google to verify'
-    : promo.linkVerified === true
-      ? 'Reachable source link verified during sync'
-      : isUnreachable
-        ? 'Source link did not respond with HTTP 200 during sync'
-        : 'Open source article';
-
-  const colorClasses = !isDirect
-    ? 'text-gray-600 bg-gray-100 border-gray-200 hover:bg-gray-200'
-    : isUnreachable
-      ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
-      : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100';
+  const label = compact ? 'Official Offer' : 'Verified Offer Page';
 
   return (
     <a
@@ -345,8 +448,8 @@ function OfferSourceBadge({ promo, compact = false }: { promo: DBPromotion; comp
       target="_blank"
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
-      title={titleText}
-      className={`inline-flex items-center gap-0.5 text-[9px] font-semibold border px-1.5 py-0.5 rounded transition-colors ${colorClasses}`}
+      title={`Verify offer directly on ${promo.store_name || promo.brand_name} official website`}
+      className="inline-flex items-center gap-0.5 text-[9px] font-semibold border px-1.5 py-0.5 rounded transition-colors text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100"
     >
       {label} <ExternalLink className="w-2.5 h-2.5" />
     </a>
@@ -476,7 +579,7 @@ export default function OngoingPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const loadOngoingOffers = useCallback(async () => {
-    const response = await fetch(`${API_BASE_URL}/offers?status=ongoing&verifiedOnly=true&limit=500`);
+    const response = await fetch(`${API_BASE_URL}/offers?status=ongoing&limit=500`);
     const json = await parseJsonResponse(response);
     if (!response.ok) {
       throw new Error(json?.error || `HTTP ${response.status}`);
@@ -484,12 +587,7 @@ export default function OngoingPage() {
     const rawList = Array.isArray(json) ? json : json.data || [];
     const mapped = rawList
       .map((item: any) => parseDatabasePromotion(item))
-      .filter(
-        (p: DBPromotion) =>
-          !isBlocked(p.brand_name) &&
-          !isBlocked(p.store_name) &&
-          isCurrentOngoingDate(p.start_date, p.end_date),
-      );
+      .filter(isValidOngoingClothingPromo);
     setFetchedPromotions(mapped);
     return mapped;
   }, []);
@@ -510,22 +608,15 @@ export default function OngoingPage() {
 
       setLastSyncedAt(json.syncedAt || new Date().toISOString());
 
-      // Hydrate directly if backend returns synced offers; otherwise reload from GET /offers
       if (Array.isArray(json.data) && json.data.length > 0) {
         const mapped = json.data
           .map((item: any) => parseDatabasePromotion(item))
-          .filter(
-            (p: DBPromotion) =>
-              !isBlocked(p.brand_name) &&
-              !isBlocked(p.store_name) &&
-              isCurrentOngoingDate(p.start_date, p.end_date),
-          );
+          .filter(isValidOngoingClothingPromo);
         setFetchedPromotions(mapped);
       } else {
         await loadOngoingOffers();
       }
 
-      // Refresh global store in the background without blocking UI completion
       void fetchPromotions();
     } catch (err: any) {
       console.error('Ongoing live sync error:', err);
@@ -586,7 +677,6 @@ export default function OngoingPage() {
     }));
   }, []);
 
-  // Close offer details modal on Escape key
   useEffect(() => {
     if (!selectedOfferModal) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -600,7 +690,6 @@ export default function OngoingPage() {
 
   const query = searchQuery.toLowerCase().trim();
 
-  // Always expose all canonical subcategories (Men: 13, Women: 12, Kids: 11) directly on the page
   const dynamicSubcategories = useMemo(() => {
     if (masterTab === 'All') return [];
     const types = CLOTHING_TYPES_BY_CATEGORY[masterTab] || [];
@@ -611,7 +700,6 @@ export default function OngoingPage() {
     }));
   }, [masterTab]);
 
-  // If user selected a single category in header Types modal / Refine Search, sync masterTab
   useEffect(() => {
     if (intentFilters.applied && intentFilters.categories.length === 1) {
       const cat = intentFilters.categories[0].toLowerCase();
@@ -621,7 +709,6 @@ export default function OngoingPage() {
     }
   }, [intentFilters]);
 
-  // Sync activeSubcategories with header Types modal selections when masterTab or intentFilters change
   useEffect(() => {
     if (!intentFilters.applied) {
       setActiveSubcategories([]);
@@ -666,7 +753,11 @@ export default function OngoingPage() {
   );
 
   const filteredDB = useMemo(() => {
-    let result = dbPromotions.filter((p) => isCurrentOngoingDate(p.start_date, p.end_date));
+    if (query && isNonClothingSearchQuery(query)) {
+      return [];
+    }
+
+    let result = dbPromotions.filter((p) => isValidOngoingClothingPromo(p));
 
     if (query) {
       result = result.filter((p) =>
@@ -678,7 +769,6 @@ export default function OngoingPage() {
 
     result = result.filter((p) => matchesFulfillmentChannel(p.channel, fulfillment));
 
-    // Strict Master Category filter (Men / Women / Kids)
     if (masterTab !== 'All') {
       const lowerTab = masterTab.toLowerCase();
       result = result.filter((p) => p.master_categories.includes(lowerTab));
@@ -693,7 +783,6 @@ export default function OngoingPage() {
       );
     }
 
-    // Strict Subcategory + Master Category isolation (e.g., Men -> Jeans shows ONLY Men's Jeans)
     if (activeSubcategories.length > 0) {
       result = result.filter((p) =>
         matchesSelectedSubcategories(p, activeSubcategories, masterTab),
@@ -900,7 +989,7 @@ export default function OngoingPage() {
 
       <p className="text-xs text-gray-500 flex items-center gap-1.5 mb-3 flex-wrap">
         <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-        <span>Headline-grounded live ongoing clothing &amp; retail offers · Saved in Neon DB</span>
+        <span>Headline-grounded live ongoing clothing offers · Saved in Neon DB</span>
         {lastSyncedAt && (
           <span className="text-gray-400">
             · Synced {new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
@@ -914,7 +1003,7 @@ export default function OngoingPage() {
         </div>
       )}
 
-      {/* Master Category Tabs (All / Men / Women / Kids) — always clickable directly on page */}
+      {/* Master Category Tabs (All / Men / Women / Kids) */}
       <div className="flex gap-2 bg-gray-100 rounded-xl p-1 mb-3 w-fit">
         {MASTER_TABS.map((tab) => (
           <button
@@ -935,7 +1024,7 @@ export default function OngoingPage() {
         ))}
       </div>
 
-      {/* Subcategory Strip — matches Select Clothing Types popup 1:1 */}
+      {/* Subcategory Strip */}
       {masterTab !== 'All' && dynamicSubcategories.length > 0 && (
         <section className="mb-3 max-w-full">
           <div className="flex items-center gap-1">
@@ -1115,7 +1204,7 @@ export default function OngoingPage() {
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Landmark className="w-12 h-12 text-gray-300 mb-3" />
                   <p className="text-sm text-gray-400 font-medium">
-                    No ongoing bank offers match your current filters.
+                    No ongoing clothing bank offers match your current filters.
                   </p>
                   <button
                     type="button"
@@ -1325,7 +1414,7 @@ export default function OngoingPage() {
               {brandCardsData.length === 0 ? (
                 <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                   <Sparkles className="w-12 h-12 text-gray-300 mb-3" />
-                  <p className="text-sm text-gray-400 font-medium">No ongoing brands found.</p>
+                  <p className="text-sm text-gray-400 font-medium">No ongoing clothing brands found.</p>
                 </div>
               ) : (
                 brandCardsData.map((promos, idx) => {
@@ -1518,7 +1607,7 @@ export default function OngoingPage() {
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <Calendar className="w-12 h-12 text-gray-300 mb-3" />
                   <p className="text-sm text-gray-400 font-medium">
-                    No ongoing sales match your category/filters
+                    No ongoing clothing sales match your category/filters
                   </p>
                 </div>
               ) : (

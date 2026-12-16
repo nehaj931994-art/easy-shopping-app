@@ -1,8 +1,78 @@
 ﻿import { Router, type Request, type Response } from 'express';
 import { prisma } from '../db';
-import { syncLiveOffersToDatabase } from '../services/liveOfferSync';
+import {
+  syncLiveOffersToDatabase,
+  backfillOfficialOfferUrls,
+  resolveOfficialOfferUrl,
+} from '../services/liveOfferSync';
 
 const router = Router();
+
+// PostgreSQL POSIX regexes for strict clothing-only filtering across Ongoing, Upcoming & Annual Sales
+const GENUINE_CLOTHING_PG_REGEX =
+  '\\y(cloth(es|ing)?|apparel|garments?|wear|menswear|womenswear|kidswear|fashion\\s*wear|t-?shirts?|tees?|polo\\s*shirts?|shirts?|jeans|denims?|trousers?|chinos|pants|slacks|suits?|tuxedos?|blazers?|waistcoats?|jackets?|coats?|shorts|bermudas?|capris?|track\\s*pants?|joggers?|sweatpants?|activewear|sportswear|athleisure|kurtas?|kurtis?|kurta\\s*sets?|ethnic\\s*wear|festive\\s*wear|traditional\\s*wear|sherwanis?|lehengas?|sarees?|saris?|salwar|anarkali|dupatta|palazzo|tops?|tunics?|blouses?|dresses|dress|gowns?|jumpsuits?|skirts?|leggings?|jeggings?|sleepwear|nightwear|night\\s*suits?|pyjamas?|pajamas?|loungewear|innerwear|undergarments?|boxers?|briefs?|vests?|lingerie|bras?|frocks?|rompers?|onesies?|dungarees?|sweaters?|cardigans?|pullovers?|hoodies?|winterwear|bodysuits?)\\y';
+
+const PURE_CLOTHING_BRANDS_PG_REGEX =
+  '\\y(allen\\s*solly|van\\s*heusen|louis\\s*philippe|peter\\s*england|fabindia|biba|w\\s*for\\s*woman|manyavar|levi\x27?s|zara|h&m|uniqlo|pantaloons|max\\s*fashion|westside|jaihind|pallod|raymond|blackberrys|park\\s*avenue|colorplus|arrow|us\\s*polo|u\\.s\\.\\s*polo|jack\\s*&\\s*jones|vero\\s*moda|only|aurelia|global\\s*desi|pepe\\s*jeans|wrangler|lee|spykar|mufti|flying\\s*machine|bewakoof|souled\\s*store|snitch|rare\\s*rabbit)\\y';
+
+const NON_CLOTHING_PG_REGEX =
+  '\\y(footwear|shoes?|sneakers?|sandals?|heels?|boots?|slippers?|flip-?flops?|loafers?|floaters?|clogs?|crocs|bata|skechers|campus\\s*shoes|metro\\s*shoes|mochi|woodland|relaxo|paragon|khadim|electronics?|smartphones?|mobiles?|phones?|iphones?|laptops?|tablets?|ipads?|tvs?|televisions?|refrigerators?|fridges?|washing\\s*machines?|air\\s*conditioners?|microwaves?|appliances?|kitchenware|cookware|home\\s*decor|furniture|mattress(es)?|bedsheets?|curtains?|headphones?|earbuds?|earphones?|speakers?|smartwatch(es)?|watches?|wrist\\s*watches?|handbags?|bags?|backpacks?|luggage|suitcases?|trolleys?|wallets?|belts?|sunglasses?|eyewear|spectacles?|perfumes?|fragrances?|cosmetics?|makeup|skincare|beauty|grooming|jewellery|jewelry|gold|diamond|silver|groceries?|grocery|supermarket|food|dining|restaurants?|cafes?|flights?|hotels?|travel|movies?|tickets?|gaming|consoles?|toys?|books?|stationery|pet\\s*supplies|automotive|tyres?|bikes?|cars?)\\y';
+
+const CLOTHING_ONLY_SQL_CONDITIONS = [
+  `NOT (
+    COALESCE(o.brand_name, '') || ' ' || COALESCE(o.store_name, '') ~* '\\y(bata|skechers|crocs|campus\\s*shoes|metro\\s*shoes|mochi|relaxo|paragon|khadim)\\y'
+    AND (COALESCE(o.title, '') || ' ' || COALESCE(o.description, '')) !~* '${GENUINE_CLOTHING_PG_REGEX}'
+  )`,
+  `NOT (
+    COALESCE(o.title, '') ~* '${NON_CLOTHING_PG_REGEX}'
+    AND COALESCE(o.title, '') !~* '${GENUINE_CLOTHING_PG_REGEX}'
+  )`,
+  `(
+    (COALESCE(o.title, '') || ' ' || COALESCE(o.description, '')) ~* '${GENUINE_CLOTHING_PG_REGEX}'
+    OR EXISTS (
+      SELECT 1
+      FROM offer_clothing_categories occ_chk
+      WHERE occ_chk.offer_id = o.id
+    )
+    OR (
+      (COALESCE(o.brand_name, '') || ' ' || COALESCE(o.store_name, '')) ~* '${PURE_CLOTHING_BRANDS_PG_REGEX}'
+      AND (COALESCE(o.title, '') || ' ' || COALESCE(o.description, '')) !~* '${NON_CLOTHING_PG_REGEX}'
+    )
+  )`,
+];
+
+function isStrictClothingDatabaseOffer(offer: any): boolean {
+  const title = String(offer.title || '');
+  const desc = String(offer.description || '');
+  const storeOrBrand = `${offer.brand_name || ''} ${offer.store_name || ''}`;
+  const fullText = `${title} ${desc} ${storeOrBrand}`;
+
+  const clothingRegex =
+    /\b(cloth(es|ing)?|apparel|garments?|wear|menswear|womenswear|kidswear|fashion\s*wear|t-?shirts?|tees?|polo\s*shirts?|shirts?|jeans|denims?|trousers?|chinos|pants|slacks|suits?|tuxedos?|blazers?|waistcoats?|jackets?|coats?|shorts|bermudas?|capris?|track\s*pants?|joggers?|sweatpants?|activewear|sportswear|athleisure|kurtas?|kurtis?|kurta\s*sets?|ethnic\s*wear|festive\s*wear|traditional\s*wear|sherwanis?|lehengas?|sarees?|saris?|salwar|anarkali|dupatta|palazzo|tops?|tunics?|blouses?|dresses|dress|gowns?|jumpsuits?|skirts?|leggings?|jeggings?|sleepwear|nightwear|night\s*suits?|pyjamas?|pajamas?|loungewear|innerwear|undergarments?|boxers?|briefs?|vests?|lingerie|bras?|frocks?|rompers?|onesies?|dungarees?|sweaters?|cardigans?|pullovers?|hoodies?|winterwear|bodysuits?)\b/i;
+
+  const nonClothingRegex =
+    /\b(footwear|shoes?|sneakers?|sandals?|heels?|boots?|slippers?|flip-?flops?|loafers?|floaters?|clogs?|crocs|bata|skechers|campus\s*shoes|metro\s*shoes|mochi|woodland|relaxo|paragon|khadim|electronics?|smartphones?|mobiles?|phones?|iphones?|laptops?|tablets?|ipads?|tvs?|televisions?|refrigerators?|fridges?|washing\s*machines?|air\s*conditioners?|microwaves?|appliances?|kitchenware|cookware|home\s*decor|furniture|mattress(es)?|bedsheets?|curtains?|headphones?|earbuds?|earphones?|speakers?|smartwatch(es)?|watches?|wrist\s*watches?|handbags?|bags?|backpacks?|luggage|suitcases?|trolleys?|wallets?|belts?|sunglasses?|eyewear|spectacles?|perfumes?|fragrances?|cosmetics?|makeup|skincare|beauty|grooming|jewellery|jewelry|gold|diamond|silver|groceries?|grocery|supermarket|food|dining|restaurants?|cafes?|flights?|hotels?|travel|movies?|tickets?|gaming|consoles?|toys?|books?|stationery|pet\s*supplies|automotive|tyres?|bikes?|cars?)\b/i;
+
+  const pureClothingBrandRegex =
+    /\b(allen\s*solly|van\s*heusen|louis\s*philippe|peter\s*england|fabindia|biba|w\s*for\s*woman|manyavar|levi'?s|zara|h&m|uniqlo|pantaloons|max\s*fashion|westside|jaihind|pallod|raymond|blackberrys|park\s*avenue|colorplus|arrow|us\s*polo|u\.s\.\s*polo|jack\s*&\s*jones|vero\s*moda|only|aurelia|global\s*desi|pepe\s*jeans|wrangler|lee|spykar|mufti|flying\s*machine|bewakoof|souled\s*store|snitch|rare\s*rabbit)\b/i;
+
+  const hasClothing = clothingRegex.test(`${title} ${desc}`);
+  const hasCategories =
+    Array.isArray(offer.offer_clothing_categories) && offer.offer_clothing_categories.length > 0;
+
+  if (
+    /\b(bata|skechers|crocs|campus\s*shoes|metro\s*shoes|mochi|relaxo|paragon|khadim)\b/i.test(storeOrBrand) &&
+    !hasClothing
+  ) {
+    return false;
+  }
+
+  if (nonClothingRegex.test(title) && !clothingRegex.test(title)) {
+    return false;
+  }
+
+  return hasClothing || hasCategories || (pureClothingBrandRegex.test(storeOrBrand) && !nonClothingRegex.test(fullText));
+}
 
 function detectExplicitBankFromText(text: string): { bankName: string | null; cardVariant: string | null } {
   const lower = (text || '').toLowerCase();
@@ -75,7 +145,6 @@ router.get('/', async (req: Request, res: Response) => {
       budget,
       bank,
       brandId,
-      verifiedOnly,
       sort = 'tier',
       limit = '500',
       offset = '0',
@@ -88,14 +157,17 @@ router.get('/', async (req: Request, res: Response) => {
     startOfToday.setUTCHours(0, 0, 0, 0);
     const startOfTodayIso = startOfToday.toISOString();
 
-    // Auto-expire past-due rows
-    await prisma.$executeRawUnsafe(`
-      UPDATE offers
-      SET status = 'expired'
-      WHERE end_date IS NOT NULL
-        AND end_date < '${startOfTodayIso}'
-        AND COALESCE(status, '') IN ('ongoing', 'current', '')
-    `);
+    // Auto-expire past-due rows & backfill official store/brand/bank URLs
+    await Promise.all([
+      prisma.$executeRawUnsafe(`
+        UPDATE offers
+        SET status = 'expired'
+        WHERE end_date IS NOT NULL
+          AND end_date < '${startOfTodayIso}'
+          AND COALESCE(status, '') IN ('ongoing', 'current', '')
+      `),
+      backfillOfficialOfferUrls(),
+    ]);
 
     const conditions: string[] = [
       `o.title !~* '\\y(mill|mills|manufacturing|industrial|factory|plant|engineering|spinning|weaving)\\y'`,
@@ -104,11 +176,8 @@ router.get('/', async (req: Request, res: Response) => {
       `o.end_date IS NOT NULL`,
       `o.end_date >= '${startOfTodayIso}'`,
       `COALESCE(o.status, '') <> 'expired'`,
+      ...CLOTHING_ONLY_SQL_CONDITIONS,
     ];
-
-    if (verifiedOnly === 'true') {
-      conditions.push(`o.source IS NOT NULL AND o.source LIKE 'http%'`);
-    }
 
     const joins: string[] = [];
     const params: any[] = [];
@@ -130,6 +199,8 @@ router.get('/', async (req: Request, res: Response) => {
       conditions.push(
         `((o.start_date <= '${nowWithBuffer}' OR o.start_date IS NULL) AND COALESCE(o.tier, '') <> 'upcoming' AND COALESCE(o.status, '') <> 'upcoming')`,
       );
+    } else if (status === 'annual') {
+      conditions.push(`(LOWER(COALESCE(o.tier, '')) = 'annual' OR LOWER(COALESCE(o.status, '')) = 'annual')`);
     }
 
     if (channel) {
@@ -307,6 +378,16 @@ router.get('/', async (req: Request, res: Response) => {
             `${persistedBankName} Card`
           : null;
 
+        const storeName = (storeRows as any[])[0]?.name || offer.store_name || null;
+        const brandName = (brandRows as any[])[0]?.name || offer.brand_name || null;
+        const verifiedOfficialSource = resolveOfficialOfferUrl({
+          candidateUrl: offer.source,
+          storeName,
+          brandName,
+          bankName: persistedBankName,
+          title: offer.title,
+        });
+
         return {
           id: String(offer.id),
           title: offer.title,
@@ -327,9 +408,9 @@ router.get('/', async (req: Request, res: Response) => {
           cap: offer.max_discount_amount ? Number(offer.max_discount_amount) : 0,
           promo_code: offer.promo_code,
           store_id: (storeRows as any[])[0] ? String((storeRows as any[])[0].id) : null,
-          store_name: (storeRows as any[])[0]?.name || offer.store_name || null,
+          store_name: storeName,
           locality: (storeRows as any[])[0]?.micro_location || offer.locality || null,
-          brand_name: (brandRows as any[])[0]?.name || offer.brand_name || null,
+          brand_name: brandName,
           promotion_type: offer.is_brand_constrained ? 'Brand' : 'Store',
           coupon_code: offer.promo_code,
           bank_name: persistedBankName,
@@ -337,7 +418,7 @@ router.get('/', async (req: Request, res: Response) => {
           is_stackable: offer.is_stackable,
           channel: offer.channel,
           exclusions: offer.exclusions || [],
-          source: offer.source,
+          source: verifiedOfficialSource,
           confidence_score: offer.confidence_score ? Number(offer.confidence_score) : 0.9,
           start_date: offer.start_date ? new Date(offer.start_date).toISOString() : null,
           end_date: offer.end_date ? new Date(offer.end_date).toISOString() : null,
@@ -381,7 +462,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // =============================================================================
-// GET /api/offers/annual-sales — Dedicated annual sales endpoint
+// GET /api/offers/annual-sales — Dedicated annual sales endpoint (clothing-only)
 // =============================================================================
 router.get('/annual-sales', async (req: Request, res: Response) => {
   try {
@@ -431,7 +512,9 @@ router.get('/annual-sales', async (req: Request, res: Response) => {
       },
     });
 
-    res.status(200).json(annualSales);
+    const clothingOnlyAnnualSales = annualSales.filter((sale) => isStrictClothingDatabaseOffer(sale));
+
+    res.status(200).json(clothingOnlyAnnualSales);
   } catch (error: any) {
     console.error('--> Prisma Query Error in annual-sales:', error);
     res.status(500).json({ error: error.message || 'Internal server error' });
@@ -456,7 +539,24 @@ router.get('/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Offer not found' });
     }
 
-    res.json({ data: offer });
+    const resolvedBankName =
+      offer.offer_bank_cards?.[0]?.bank_cards?.banks?.name ||
+      detectExplicitBankFromText(
+        `${offer.title || ''} ${offer.description || ''} ${offer.store_name || ''} ${offer.source || ''}`,
+      ).bankName;
+
+    res.json({
+      data: {
+        ...offer,
+        source: resolveOfficialOfferUrl({
+          candidateUrl: offer.source,
+          storeName: offer.store_name,
+          brandName: offer.brand_name,
+          bankName: resolvedBankName,
+          title: offer.title,
+        }),
+      },
+    });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to fetch offer', details: err.message });
   }

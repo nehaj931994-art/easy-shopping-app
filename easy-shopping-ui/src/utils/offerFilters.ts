@@ -63,6 +63,18 @@ const MEN_STRICT_REGEX = /\b(men|mens|men's|man|male|gents|groom|sherwani|menswe
 const KIDS_STRICT_REGEX = /\b(kid|kids|kid's|kids'|boys|girls|baby|babies|toddler|infant|frock|frocks|romper|rompers|onesie|onesies|bodysuit|bodysuits|junior|child|children|kids\s*wear|kidswear)\b/i;
 const UNISEX_EXPLICIT_REGEX = /\b(unisex|entire\s*family|family\s*wear|men\s*,?\s*women\s*(?:&|and)\s*kids|all\s*genders)\b/i;
 
+// Genuine clothing & apparel terms (strictly excludes generic standalone "wear" so footwear/eyewear/watch-wear never falsely match)
+const GENUINE_CLOTHING_REGEX = /\b(cloth(?:es|ing)?|apparel|garments?|menswear|womenswear|kidswear|fashion\s*wear|casual\s*wear|formal\s*wear|western\s*wear|t-?shirts?|tees?|polo\s*shirts?|shirts?|jeans|denims?|trousers?|chinos|pants|slacks|suits?|tuxedos?|blazers?|waistcoats?|jackets?|coats?|shorts|bermudas?|capris?|track\s*pants?|joggers?|sweatpants?|activewear|active\s*wear|sportswear|sports\s*wear|athleisure|kurtas?|kurtis?|kurta\s*sets?|ethnic\s*wear|festive\s*wear|traditional\s*wear|sherwanis?|lehengas?|sarees?|saris?|salwar|anarkali|dupatta|palazzo|tops?|tunics?|blouses?|dresses|dress|gowns?|jumpsuits?|skirts?|leggings?|jeggings?|sleepwear|sleep\s*wear|nightwear|night\s*wear|night\s*suits?|pyjamas?|pajamas?|loungewear|innerwear|inner\s*wear|undergarments?|boxers?|briefs?|vests?|lingerie|bras?|frocks?|rompers?|onesies?|dungarees?|sweaters?|cardigans?|pullovers?|hoodies?|winterwear|winter\s*wear|bodysuits?)\b/i;
+
+// Dedicated clothing-only retailers/brands
+const PURE_CLOTHING_BRANDS_REGEX = /\b(allen\s*solly|van\s*heusen|louis\s*philippe|peter\s*england|fabindia|biba|w\s*for\s*woman|manyavar|levi'?s|zara|h&m|uniqlo|pantaloons|max\s*fashion|westside|jaihind|pallod|raymond|blackberrys|park\s*avenue|colorplus|arrow|us\s*polo|u\.s\.\s*polo|jack\s*&\s*jones|vero\s*moda|only|aurelia|global\s*desi|and\s*india|pepe\s*jeans|wrangler|lee|spykar|mufti|flying\s*machine|bewakoof|souled\s*store|snitch|rare\s*rabbit)\b/i;
+
+// Footwear-only brands
+const FOOTWEAR_ONLY_BRANDS_REGEX = /\b(bata|skechers|crocs|campus\s*shoes|metro\s*shoes|mochi|woodland|relaxo|paragon|khadim)\b/i;
+
+// Non-clothing product categories to strictly exclude
+const NON_CLOTHING_ONLY_REGEX = /\b(footwear|shoes?|sneakers?|sandals?|heels?|boots?|slippers?|flip-?flops?|loafers?|floaters?|clogs?|crocs|electronics?|smartphones?|mobiles?|phones?|iphones?|laptops?|tablets?|ipads?|tvs?|televisions?|refrigerators?|fridges?|washing\s*machines?|air\s*conditioners?|microwaves?|appliances?|kitchenware|cookware|home\s*decor|furniture|mattress(?:es)?|bedsheets?|curtains?|headphones?|earbuds?|earphones?|speakers?|smartwatch(?:es)?|watches?|wrist\s*watches?|handbags?|bags?|backpacks?|luggage|suitcases?|trolleys?|wallets?|belts?|accessories|sunglasses?|eyewear|spectacles?|perfumes?|fragrances?|cosmetics?|makeup|skincare|beauty|grooming|jewellery|jewelry|gold|diamond|silver|groceries?|grocery|supermarket|food|dining|restaurants?|cafes?|flights?|hotels?|travel|movies?|tickets?|gaming|consoles?|toys?|books?|stationery|pet\s*supplies|automotive|tyres?|bikes?|cars?)\b/i;
+
 interface SubcategoryDefinition {
   label: string;
   aliases: string[];
@@ -232,6 +244,83 @@ const SUBCATEGORY_CATALOG: SubcategoryDefinition[] = [
     genderHint: ['kids'],
   },
 ];
+
+/**
+ * Returns true if the user's search query is specifically looking for
+ * non-clothing items (e.g., "shoes", "sneakers", "electronics", "watches").
+ */
+export function isNonClothingSearchQuery(query = ''): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return false;
+  return (
+    (NON_CLOTHING_ONLY_REGEX.test(trimmed) || FOOTWEAR_ONLY_BRANDS_REGEX.test(trimmed)) &&
+    !GENUINE_CLOTHING_REGEX.test(trimmed)
+  );
+}
+
+/**
+ * Strictly validates that an offer covers ONLY genuine clothing/apparel products
+ * and excludes ANY offer mentioning footwear, electronics, appliances,
+ * watches, bags, accessories, cosmetics, jewellery, groceries, etc.
+ */
+export function isStrictClothingOffer(offer: {
+  title?: string;
+  description?: string;
+  brand_name?: string;
+  store_name?: string;
+  clothing_types?: string[];
+  master_categories?: string[];
+  sub_category?: string;
+  rawCategories?: any[];
+}): boolean {
+  const title = String(offer.title || '').trim();
+  const description = String(offer.description || '').trim();
+  const brand = String(offer.brand_name || '').trim();
+  const store = String(offer.store_name || '').trim();
+  const subCat = String(offer.sub_category || '').trim();
+
+  const text = `${title} ${description} ${subCat}`.trim();
+  const entityText = `${brand} ${store}`.trim();
+
+  // 1. Block pure footwear/non-clothing retailers/brands
+  if (FOOTWEAR_ONLY_BRANDS_REGEX.test(entityText)) {
+    return false;
+  }
+
+  // 2. Strictly reject ANY offer that mentions non-clothing items (e.g. shoes, sneakers,
+  //    footwear, electronics, watches, bags, accessories, home appliances) anywhere in
+  //    title, description, or sub_category — even if mixed with apparel/tracksuits.
+  if (NON_CLOTHING_ONLY_REGEX.test(text)) {
+    return false;
+  }
+
+  const hasExtractedClothingTypes =
+    Array.isArray(offer.clothing_types) &&
+    offer.clothing_types.some((ct) => GENUINE_CLOTHING_REGEX.test(ct));
+
+  const hasDbClothingCategories =
+    Array.isArray(offer.rawCategories) &&
+    offer.rawCategories.some(
+      (c: any) =>
+        GENUINE_CLOTHING_REGEX.test(String(c?.sub_category || '')) ||
+        ['men', 'women', 'kids'].includes(String(c?.master_category || '').toLowerCase().trim()),
+    );
+
+  const hasExplicitClothingKeyword = GENUINE_CLOTHING_REGEX.test(text);
+  const isPureClothingBrand = PURE_CLOTHING_BRANDS_REGEX.test(entityText);
+
+  // 3. Accept if offer text or verified DB categories explicitly cover clothing
+  if (hasExtractedClothingTypes || hasExplicitClothingKeyword || hasDbClothingCategories) {
+    return true;
+  }
+
+  // 4. Accept dedicated clothing-only brands when no non-clothing keywords appear anywhere
+  if (isPureClothingBrand) {
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * Extracts ONLY real product subcategories explicitly stated in DB categories,
