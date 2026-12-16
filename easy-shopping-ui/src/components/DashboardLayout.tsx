@@ -118,6 +118,7 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
             women: catKey === 'women' ? [item.subcategory] : [],
             kids: catKey === 'kids' ? [item.subcategory] : [],
           },
+          budget: intentFilters.budget,
         });
         setSearchQuery('');
       } else if (item.masterCategory && item.type === 'category') {
@@ -126,6 +127,7 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
           categories: [item.masterCategory],
           clothingTypes: [],
           clothingTypesByCategory: { men: [], women: [], kids: [] },
+          budget: intentFilters.budget,
         });
         setSearchQuery('');
       } else {
@@ -134,11 +136,12 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
           categories: [],
           clothingTypes: [],
           clothingTypesByCategory: { men: [], women: [], kids: [] },
+          budget: null,
         });
         setSearchQuery(item.searchTerm);
       }
     },
-    [setIntentFilters, setSearchQuery],
+    [setIntentFilters, setSearchQuery, intentFilters.budget],
   );
 
   const handleClearSearch = useCallback(() => {
@@ -149,6 +152,7 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
       categories: [],
       clothingTypes: [],
       clothingTypesByCategory: { men: [], women: [], kids: [] },
+      budget: null,
     });
     setShowDropdown(false);
     setHighlightedIndex(-1);
