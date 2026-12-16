@@ -245,6 +245,212 @@ const SUBCATEGORY_CATALOG: SubcategoryDefinition[] = [
   },
 ];
 
+// =============================================================================
+// Search Autocomplete Suggestions (Categories, Subcategories, Products & Brands)
+// =============================================================================
+
+export interface SearchSuggestionItem {
+  id: string;
+  label: string;
+  subtitle: string;
+  type: 'category' | 'subcategory' | 'product' | 'brand';
+  masterCategory?: 'Men' | 'Women' | 'Kids';
+  subcategory?: string;
+  searchTerm: string;
+}
+
+const PRODUCT_KEYWORD_ALIASES: {
+  label: string;
+  masterCategory?: 'Men' | 'Women' | 'Kids';
+  subcategory?: string;
+  keywords: string[];
+}[] = [
+  {
+    label: 'Dresses',
+    masterCategory: 'Women',
+    subcategory: 'Dresses',
+    keywords: ['dress', 'dresses', 'gown', 'gowns', 'maxi dress', 'midi dress', 'jumpsuit', 'one piece'],
+  },
+  {
+    label: 'Frocks & Dresses',
+    masterCategory: 'Kids',
+    subcategory: 'Frocks & Dresses',
+    keywords: ['dress', 'dresses', 'frock', 'frocks', 'kids dress', 'girls dress'],
+  },
+  {
+    label: 'Kurtas & Kurtis',
+    masterCategory: 'Women',
+    subcategory: 'Kurtas & Kurtis',
+    keywords: ['kurta', 'kurti', 'kurtis', 'anarkali', 'salwar', 'dupatta', 'ethnic'],
+  },
+  {
+    label: 'Kurta Sets',
+    masterCategory: 'Men',
+    subcategory: 'Kurta Sets',
+    keywords: ['kurta', 'kurta set', 'kurtas', 'sherwani', 'ethnic'],
+  },
+  {
+    label: 'T-Shirts',
+    masterCategory: 'Men',
+    subcategory: 'T-Shirts',
+    keywords: ['tshirt', 't-shirt', 't shirt', 'tee', 'tees', 'polo'],
+  },
+  {
+    label: 'Tops',
+    masterCategory: 'Women',
+    subcategory: 'Tops',
+    keywords: ['top', 'tops', 'tunic', 'tunics', 'blouse', 'blouses'],
+  },
+  {
+    label: 'Casual Shirts',
+    masterCategory: 'Men',
+    subcategory: 'Casual Shirts',
+    keywords: ['shirt', 'shirts', 'casual shirt'],
+  },
+  {
+    label: 'Formal Shirts',
+    masterCategory: 'Men',
+    subcategory: 'Formal Shirts',
+    keywords: ['shirt', 'shirts', 'formal shirt', 'office shirt'],
+  },
+  {
+    label: 'Jeans',
+    masterCategory: 'Men',
+    subcategory: 'Jeans',
+    keywords: ['jean', 'jeans', 'denim', 'denims'],
+  },
+  {
+    label: 'Trousers',
+    masterCategory: 'Men',
+    subcategory: 'Trousers',
+    keywords: ['trouser', 'trousers', 'chino', 'chinos', 'formal pants', 'pants'],
+  },
+  {
+    label: 'Sarees',
+    masterCategory: 'Women',
+    subcategory: 'Sarees',
+    keywords: ['saree', 'sarees', 'sari', 'saris'],
+  },
+  {
+    label: 'Activewear',
+    masterCategory: 'Men',
+    subcategory: 'Activewear',
+    keywords: ['activewear', 'sportswear', 'gym wear', 'athleisure', 'joggers', 'track pants'],
+  },
+  {
+    label: 'Sweaters',
+    masterCategory: 'Kids',
+    subcategory: 'Sweaters',
+    keywords: ['sweater', 'sweaters', 'hoodie', 'cardigan', 'winterwear'],
+  },
+];
+
+export function getClothingAutocompleteSuggestions(
+  rawQuery: string,
+  liveOffers: any[] = [],
+  limit = 8,
+): SearchSuggestionItem[] {
+  const q = rawQuery.toLowerCase().trim();
+  if (!q || isNonClothingSearchQuery(q)) return [];
+
+  const results: SearchSuggestionItem[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (item: SearchSuggestionItem) => {
+    const key = `${item.type}-${item.masterCategory || 'all'}-${item.label.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push(item);
+    }
+  };
+
+  // 1. Master Categories (Men, Women, Kids)
+  (['Men', 'Women', 'Kids'] as const).forEach((cat) => {
+    if (cat.toLowerCase().startsWith(q) || cat.toLowerCase().includes(q)) {
+      pushUnique({
+        id: `cat-${cat}`,
+        label: `${cat}'s Clothing`,
+        subtitle: `${cat} · All Categories`,
+        type: 'category',
+        masterCategory: cat,
+        searchTerm: cat,
+      });
+    }
+  });
+
+  // 2. Subcategories across Men, Women, and Kids
+  (['Men', 'Women', 'Kids'] as const).forEach((cat) => {
+    const subcats = CLOTHING_TYPES_BY_CATEGORY[cat] || [];
+    subcats.forEach((subLabel) => {
+      const lowerSub = subLabel.toLowerCase();
+      if (
+        lowerSub.includes(q) ||
+        q.split(/\s+/).every((word) => lowerSub.includes(word))
+      ) {
+        pushUnique({
+          id: `sub-${cat}-${subLabel}`,
+          label: subLabel,
+          subtitle: `${cat} · Subcategory`,
+          type: 'subcategory',
+          masterCategory: cat,
+          subcategory: subLabel,
+          searchTerm: subLabel,
+        });
+      }
+    });
+  });
+
+  // 3. Product Keywords & Aliases (e.g., "dre" -> "Dresses", "Frocks & Dresses")
+  PRODUCT_KEYWORD_ALIASES.forEach((alias, idx) => {
+    const matches =
+      alias.label.toLowerCase().includes(q) ||
+      alias.keywords.some((kw) => kw.startsWith(q) || kw.includes(q));
+
+    if (matches) {
+      pushUnique({
+        id: `prod-${idx}`,
+        label: alias.label,
+        subtitle: alias.masterCategory
+          ? `${alias.masterCategory} · Product Type`
+          : 'Clothing Product',
+        type: 'product',
+        masterCategory: alias.masterCategory,
+        subcategory: alias.subcategory,
+        searchTerm: alias.subcategory || alias.label,
+      });
+    }
+  });
+
+  // 4. Matching Live Clothing Brands / Stores (only when query >= 2 chars)
+  if (q.length >= 2 && Array.isArray(liveOffers)) {
+    liveOffers.forEach((offer: any) => {
+      if (!isStrictClothingOffer(offer)) return;
+      const brand = String(offer.brand_name || offer.store_name || '').trim();
+      if (!brand || isBlocked(brand)) return;
+      if (brand.toLowerCase().includes(q)) {
+        pushUnique({
+          id: `brand-${brand.toLowerCase()}`,
+          label: brand,
+          subtitle: 'Clothing Brand / Store',
+          type: 'brand',
+          searchTerm: brand,
+        });
+      }
+    });
+  }
+
+  // Prioritize items starting with the typed prefix, then subcategories/products
+  return results
+    .sort((a, b) => {
+      const aStarts = a.label.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.label.toLowerCase().startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      const typeOrder = { category: 0, subcategory: 1, product: 2, brand: 3 };
+      return typeOrder[a.type] - typeOrder[b.type];
+    })
+    .slice(0, limit);
+}
+
 /**
  * Returns true if the user's search query is specifically looking for
  * non-clothing items (e.g., "shoes", "sneakers", "electronics", "watches").
@@ -497,7 +703,6 @@ export function formatCategoryProductLabels(
 
     for (const rt of rawTypes) {
       const normRt = rt.toLowerCase().trim();
-      // Map generic "Shirts" to Casual Shirts / Formal Shirts for Men if selected
       let displayType = rt;
       if (cat === 'men' && normRt === 'shirts') {
         if (activeSubsLower.has('formal shirts')) displayType = 'Formal Shirts';
@@ -552,7 +757,6 @@ export function matchesSelectedSubcategories(
     const hasWomen = WOMEN_STRICT_REGEX.test(text);
     const hasKids = KIDS_STRICT_REGEX.test(text);
 
-    // Block cross-gender leakage when offer explicitly targets a different gender
     if (normalizedMaster === 'men' && !hasMen && (hasWomen || hasKids)) {
       return false;
     }
@@ -563,7 +767,6 @@ export function matchesSelectedSubcategories(
       return false;
     }
 
-    // Ensure selected subcategories belong to the active master category
     const categoryKey = (normalizedMaster.charAt(0).toUpperCase() + normalizedMaster.slice(1)) as
       | 'Men'
       | 'Women'
@@ -599,11 +802,9 @@ export function matchesSelectedSubcategories(
       const normRt = rt.toLowerCase().trim();
       if (normRt === target) return true;
 
-      // Allow generic "Shirts" offers to match Men's "Casual Shirts" or "Formal Shirts"
       if ((target === 'casual shirts' || target === 'formal shirts') && normRt === 'shirts') {
         return true;
       }
-      // Allow "Kurta Sets" offers to match Women's "Kurtas & Kurtis"
       if (target === 'kurtas & kurtis' && normRt === 'kurta sets') {
         return true;
       }

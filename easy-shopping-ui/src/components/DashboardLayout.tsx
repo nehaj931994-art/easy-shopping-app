@@ -2,27 +2,15 @@ import { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { Outlet, useNavigate, useLocation as useRouteLocation } from 'react-router-dom';
 import { useAppStore } from '../store/appStore';
 import { useAuth } from '../contexts/AuthContext';
-import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import LocationSelector from './LocationSelector';
 import FilterModal, { type FilterModalMode } from './FilterModal';
-import { mockStores, mockPromotions } from '../data/mockData';
-import { mockOffers } from '../data/mockOffers';
 import {
-  Search, X, Home, Zap, Calendar, Building2, CreditCard, TrendingUp, Heart, Sparkles, Tag, Store, Shirt, Bell, LogOut,
+  getClothingAutocompleteSuggestions,
+  type SearchSuggestionItem,
+} from '../utils/offerFilters';
+import {
+  Search, X, Home, Zap, Calendar, Building2, CreditCard, TrendingUp, Heart, Sparkles, Tag, Store, Shirt, Bell, LogOut, Layers,
 } from 'lucide-react';
-
-// =============================================================================
-// Blocked keywords constraint (Jaihind Mill, etc.)
-// =============================================================================
-const BLOCKED_KEYWORDS = [
-  'mill', 'manufactur', 'industrial', 'factory', 'plant',
-  'engineering', 'textile mill', 'spinning', 'weaving',
-];
-
-function isBlocked(name: string): boolean {
-  const lower = name.toLowerCase();
-  return BLOCKED_KEYWORDS.some((kw) => lower.includes(kw));
-}
 
 // =============================================================================
 // Navigation items
@@ -50,6 +38,8 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
   const globalSearchQuery = useAppStore((s) => s.searchQuery);
   const setSearchQuery = useAppStore((s) => s.setSearchQuery);
   const setFeedTab = useAppStore((s) => s.setFeedTab);
+  const setIntentFilters = useAppStore((s) => s.setIntentFilters);
+  const promotions = useAppStore((s) => s.promotions);
 
   const { user, logout } = useAuth();
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
@@ -57,7 +47,8 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
 
   const [searchInput, setSearchInput] = useState(globalSearchQuery);
   const [showDropdown, setShowDropdown] = useState(false);
-  const debouncedSearch = useDebouncedValue(searchInput, 300);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
 
   const selectedStoreIds = useAppStore((s) => s.selectedStoreIds);
   const intentFilters = useAppStore((s) => s.intentFilters);
@@ -69,25 +60,24 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
   const [filterModalMode, setFilterModalMode] = useState<FilterModalMode>('stores');
 
-  // Close dropdown on outside click
+  // Close user & search dropdowns on outside click
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (userDropdownRef.current && !userDropdownRef.current.contains(e.target as Node)) {
         setUserDropdownOpen(false);
+      }
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setShowDropdown(false);
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Sync global/local search
+  // Sync local input when global searchQuery is updated or cleared externally
   useEffect(() => {
     setSearchInput(globalSearchQuery);
   }, [globalSearchQuery]);
-
-  useEffect(() => {
-    setSearchQuery(debouncedSearch);
-  }, [debouncedSearch, setSearchQuery]);
 
   // Derive Tab Scope
   useEffect(() => {
@@ -96,60 +86,87 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
     else if (currentPath.startsWith('/feed/upcoming')) setFeedTab('upcoming');
   }, [currentPath, setFeedTab]);
 
-  const activeTabScope = currentPath.startsWith('/feed/ongoing') ? 'ongoing' 
-                      : currentPath.startsWith('/feed/upcoming') ? 'upcoming' 
-                      : 'home';
+  const activeTabScope = currentPath.startsWith('/feed/ongoing')
+    ? 'ongoing'
+    : currentPath.startsWith('/feed/upcoming')
+      ? 'upcoming'
+      : currentPath.startsWith('/feed/annual')
+        ? 'annual sale'
+        : 'home';
 
-  // ── Tab-Aware Autocomplete Logic ─────────────────────────────────────────
-  const suggestions = useMemo(() => {
-    const q = searchInput.toLowerCase().trim();
-    if (q.length < 2) return [];
+  // ── Dynamic Clothing Autocomplete Suggestions (Men, Women, Kids & Products) ──
+  const suggestions = useMemo<SearchSuggestionItem[]>(() => {
+    const q = searchInput.trim();
+    if (q.length < 1) return [];
+    return getClothingAutocompleteSuggestions(q, promotions, 8);
+  }, [searchInput, promotions]);
 
-    const allData = [...mockPromotions, ...mockOffers];
-    const now = new Date();
+  const handleSelectSuggestion = useCallback(
+    (item: SearchSuggestionItem) => {
+      setSearchInput(item.label);
+      setShowDropdown(false);
+      setHighlightedIndex(-1);
 
-    let scopedData = allData.filter(p => !isBlocked(p.brand_name));
-
-    // Filter search pool based on the active tab
-    if (activeTabScope === 'ongoing') {
-      scopedData = scopedData.filter(p => p.tier === 'current' && new Date(p.end_date) >= now);
-    } else if (activeTabScope === 'upcoming') {
-      scopedData = scopedData.filter(p => p.tier === 'upcoming');
-    } else {
-      scopedData = scopedData.filter(p => new Date(p.end_date) >= now); // Home
-    }
-
-    const matches = new Set<string>();
-
-    scopedData.forEach(p => {
-      if (p.brand_name.toLowerCase().includes(q)) matches.add(p.brand_name);
-      
-      if (p.store_id) {
-        const store = mockStores.find(s => s.id === p.store_id);
-        if (store && !isBlocked(store.name)) {
-          if (store.name.toLowerCase().includes(q)) matches.add(store.name);
-          if (store.category.toLowerCase().includes(q)) matches.add(store.category);
-          store.tags.forEach(t => {
-            if (t.toLowerCase().includes(q)) matches.add(t);
-          });
-        }
+      if (item.masterCategory && item.subcategory) {
+        const catKey = item.masterCategory.toLowerCase() as 'men' | 'women' | 'kids';
+        setIntentFilters({
+          applied: true,
+          categories: [item.masterCategory],
+          clothingTypes: [item.subcategory],
+          clothingTypesByCategory: {
+            men: catKey === 'men' ? [item.subcategory] : [],
+            women: catKey === 'women' ? [item.subcategory] : [],
+            kids: catKey === 'kids' ? [item.subcategory] : [],
+          },
+        });
+        setSearchQuery('');
+      } else if (item.masterCategory && item.type === 'category') {
+        setIntentFilters({
+          applied: true,
+          categories: [item.masterCategory],
+          clothingTypes: [],
+          clothingTypesByCategory: { men: [], women: [], kids: [] },
+        });
+        setSearchQuery('');
+      } else {
+        setIntentFilters({
+          applied: false,
+          categories: [],
+          clothingTypes: [],
+          clothingTypesByCategory: { men: [], women: [], kids: [] },
+        });
+        setSearchQuery(item.searchTerm);
       }
+    },
+    [setIntentFilters, setSearchQuery],
+  );
+
+  const handleClearSearch = useCallback(() => {
+    setSearchInput('');
+    setSearchQuery('');
+    setIntentFilters({
+      applied: false,
+      categories: [],
+      clothingTypes: [],
+      clothingTypesByCategory: { men: [], women: [], kids: [] },
     });
-
-    return Array.from(matches).slice(0, 6); // Max 6 suggestions
-  }, [searchInput, activeTabScope]);
-
-  const handleSelectSuggestion = (suggestion: string) => {
-    setSearchInput(suggestion);
-    setSearchQuery(suggestion);
     setShowDropdown(false);
-  };
+    setHighlightedIndex(-1);
+  }, [setSearchQuery, setIntentFilters]);
 
-  const handleSearch = useCallback((e: React.FormEvent) => {
-    e.preventDefault();
-    setSearchQuery(searchInput);
-    setShowDropdown(false);
-  }, [searchInput, setSearchQuery]);
+  const handleSearch = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      if (highlightedIndex >= 0 && suggestions[highlightedIndex]) {
+        handleSelectSuggestion(suggestions[highlightedIndex]);
+        return;
+      }
+      setSearchQuery(searchInput.trim());
+      setShowDropdown(false);
+      setHighlightedIndex(-1);
+    },
+    [highlightedIndex, suggestions, handleSelectSuggestion, searchInput, setSearchQuery],
+  );
 
   const selectedStoreCount = selectedStoreIds.length;
   const selectedClothingCount = intentFilters.categories.length + intentFilters.clothingTypes.length;
@@ -159,7 +176,7 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
     return currentPath.startsWith(path);
   };
 
-  const renderNavItem = (item: typeof NAV_ITEMS[number], variant: 'sidebar' | 'bottom') => {
+  const renderNavItem = (item: (typeof NAV_ITEMS)[number], variant: 'sidebar' | 'bottom') => {
     const active = isActive(item.path);
     const Icon = item.icon;
 
@@ -208,57 +225,122 @@ export default function DashboardLayout({ onGoToWelcome }: DashboardLayoutProps)
             </span>
           </button>
 
-          {/* ── Search Bar with Autocomplete Dropdown ────────────────────── */}
+          {/* ── Search Bar with Clothing Autocomplete Dropdown ───────────── */}
           <form onSubmit={handleSearch} className="flex-1 max-w-xl mx-auto">
-            <div className="relative">
+            <div ref={searchContainerRef} className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
               <input
                 type="text"
                 value={searchInput}
                 onChange={(e) => {
-                  setSearchInput(e.target.value);
-                  setShowDropdown(true);
+                  const val = e.target.value;
+                  setSearchInput(val);
+                  setHighlightedIndex(-1);
+                  if (val.trim().length > 0) {
+                    setShowDropdown(true);
+                  } else {
+                    handleClearSearch();
+                  }
                 }}
-                onFocus={() => setShowDropdown(true)}
-                onBlur={() => setTimeout(() => setShowDropdown(false), 150)}
-                placeholder={`Search ${activeTabScope === 'home' ? 'all deals' : activeTabScope}...`}
+                onFocus={() => {
+                  if (searchInput.trim().length > 0) {
+                    setShowDropdown(true);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setShowDropdown(true);
+                    setHighlightedIndex((prev) =>
+                      suggestions.length > 0 ? (prev + 1) % suggestions.length : -1,
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedIndex((prev) =>
+                      suggestions.length > 0 ? (prev - 1 + suggestions.length) % suggestions.length : -1,
+                    );
+                  } else if (e.key === 'Escape') {
+                    setShowDropdown(false);
+                    setHighlightedIndex(-1);
+                  }
+                }}
+                placeholder={`Search clothing in ${activeTabScope === 'home' ? 'all deals' : activeTabScope} (e.g. Dresses, Kurtas, Shirts, Jeans)...`}
                 className="w-full pl-9 pr-10 py-2 rounded-lg bg-gray-100 text-sm text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#db2777]/30 focus:bg-white border border-transparent focus:border-pink-200 transition-all"
               />
               {searchInput && (
                 <button
                   type="button"
-                  onClick={() => { setSearchInput(''); setSearchQuery(''); }}
-                  className="absolute right-3 top-1/2 -translate-y-1/2"
+                  onClick={handleClearSearch}
+                  aria-label="Clear search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                 >
-                  <X className="w-4 h-4 text-gray-400" />
+                  <X className="w-4 h-4" />
                 </button>
               )}
 
               {/* Autocomplete Dropdown UI */}
-              {showDropdown && suggestions.length > 0 && (
-                <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-gray-100 shadow-xl rounded-xl overflow-hidden z-[100]">
-                  <ul className="py-1.5">
-                    {suggestions.map((s, idx) => (
-                      <li key={idx}>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault(); 
-                            handleSelectSuggestion(s);
-                          }}
-                          className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-pink-50 hover:text-pink-700 transition-colors flex items-center gap-2"
-                        >
-                          <Search className="w-3.5 h-3.5 opacity-50" />
-                          {s}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {showDropdown && searchInput.length > 1 && suggestions.length === 0 && (
-                <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-gray-100 shadow-xl rounded-xl p-4 text-center z-[100]">
-                  <p className="text-sm text-gray-500">No results found in {activeTabScope}.</p>
+              {showDropdown && searchInput.trim().length > 0 && (
+                <div className="absolute top-full left-0 right-0 mt-2 bg-white border border-pink-100 shadow-xl rounded-xl overflow-hidden z-[100]">
+                  {suggestions.length > 0 ? (
+                    <ul className="py-1.5 divide-y divide-gray-50">
+                      {suggestions.map((item, idx) => {
+                        const isHighlighted = idx === highlightedIndex;
+                        return (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleSelectSuggestion(item);
+                              }}
+                              onMouseEnter={() => setHighlightedIndex(idx)}
+                              className={`w-full text-left px-4 py-2.5 text-sm transition-colors flex items-center justify-between gap-2 ${
+                                isHighlighted
+                                  ? 'bg-pink-50 text-pink-800'
+                                  : 'text-gray-700 hover:bg-pink-50 hover:text-pink-700'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {item.type === 'category' ? (
+                                  <Layers className="w-4 h-4 text-purple-600 shrink-0" />
+                                ) : item.type === 'brand' ? (
+                                  <Store className="w-4 h-4 text-indigo-600 shrink-0" />
+                                ) : (
+                                  <Shirt className="w-4 h-4 text-[#db2777] shrink-0" />
+                                )}
+                                <div className="truncate">
+                                  <span className="font-semibold">{item.label}</span>
+                                  <span className="ml-2 text-xs text-gray-400">{item.subtitle}</span>
+                                </div>
+                              </div>
+                              {item.masterCategory && (
+                                <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-pink-100/80 text-pink-700 shrink-0">
+                                  {item.masterCategory}
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="p-4 text-center">
+                      <p className="text-xs text-gray-500">
+                        No matching clothing categories for <span className="font-semibold">"{searchInput.trim()}"</span>.
+                      </p>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setSearchQuery(searchInput.trim());
+                          setShowDropdown(false);
+                        }}
+                        className="mt-1.5 text-xs font-semibold text-[#db2777] hover:underline"
+                      >
+                        Search offers for "{searchInput.trim()}"
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
