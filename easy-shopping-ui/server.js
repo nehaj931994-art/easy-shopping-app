@@ -1,5 +1,5 @@
 // =============================================================================
-// server.js — Full Express Backend (Neon PostgreSQL, Fast Parallel RSS + AI)
+// server.js — Full Express Backend (Neon PostgreSQL, Fast Parallel RSS + AI + WhatsApp API)
 // =============================================================================
 
 import 'dotenv/config';
@@ -1094,7 +1094,6 @@ async function syncUpcomingOffers({ purgeUnverified = true, includeData = true }
     .map((r) => `${r.name}${r.micro_location ? ` (${r.micro_location})` : ''}`)
     .join(', ');
 
-  // Compact headline list cuts prompt size by ~75% for a 2-3s AI response
   const compactHeadlines = liveWebItems
     .slice(0, 35)
     .map((item, idx) => `${idx + 1}. ${item.title} | ${item.link}`)
@@ -1150,7 +1149,6 @@ Return ONLY valid JSON:
     existingRes.rows.map((r) => (cols.store_name ? `${r.t}::${r.s}` : r.t))
   );
 
-  // Trust Google News RSS links directly instead of stalling on 24 redirect probes
   const rssLinkSet = new Set(liveWebItems.map((i) => i.link).filter(Boolean));
 
   const candidates = [];
@@ -1765,6 +1763,324 @@ app.post('/api/user/shares', async (req, res) => {
   } catch (err) {
     console.error('Failed to save share:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// =============================================================================
+// WhatsApp Business API Automated Pune Clothing Deal Assistant
+// =============================================================================
+const WHATSAPP_API_VERSION = 'v21.0';
+const WHATSAPP_VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || 'easy_shopping_pune_secure_token_123';
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || '1449924381527512';
+
+const NON_CLOTHING_REGEX = /\b(laptop|smartphone|mobile|iphone|samsung\s*galaxy|tv|television|refrigerator|washing\s*machine|microwave|air\s*conditioner|headphone|earbuds|smartwatch|grocery|groceries|furniture|sofa|mattress|flight|hotel|flight\s*booking|footwear\s*only|shoes\s*only|sneakers\s*only)\b/i;
+
+function parseWhatsAppClothingIntent(rawText, selectedId) {
+  const text = String(rawText || '').trim();
+  const lower = text.toLowerCase();
+
+  if (
+    !text ||
+    /^(hi|hello|hey|namaste|menu|start|help|categories|options)\b/i.test(lower) ||
+    selectedId === 'cat_menu'
+  ) {
+    return { type: 'menu' };
+  }
+
+  let statusFilter = null;
+  if (selectedId === 'cat_ongoing_upcoming' || /\b(ongoing|upcoming|active|live|today|best\s*deals?|sale|sales)\b/i.test(lower)) {
+    statusFilter = 'ongoing_upcoming';
+  } else if (/\bupcoming\b/i.test(lower)) {
+    statusFilter = 'upcoming';
+  }
+
+  let categoryKeyword = null;
+  let categoryLabel = 'Pune Clothing & Fashion';
+
+  if (selectedId === 'cat_men' || /\b(men|mens|men's|man|boy|boys|shirt|shirts|trouser|trousers|jeans|kurta\s*pajama|blazer)\b/i.test(lower)) {
+    categoryKeyword = 'men';
+    categoryLabel = "Men's Clothing";
+  } else if (selectedId === 'cat_women' || /\b(women|womens|women's|woman|girl|girls|dress|dresses|saree|sarees|kurti|kurtis|lehenga|ethnic|western\s*wear)\b/i.test(lower)) {
+    categoryKeyword = 'women';
+    categoryLabel = "Women's Clothing";
+  } else if (selectedId === 'cat_kids' || /\b(kid|kids|kids'|child|children|baby|infant|toddler)\b/i.test(lower)) {
+    categoryKeyword = 'kids';
+    categoryLabel = "Kids' Clothing";
+  } else if (selectedId === 'cat_winter' || /\b(winter|hoodie|hoodies|jacket|jackets|sweater|sweatshirt|athleisure)\b/i.test(lower)) {
+    categoryKeyword = 'winter';
+    categoryLabel = 'Winter & Athleisure Apparel';
+  }
+
+  const localityMatch = lower.match(
+    /\b(viman\s*nagar|hadapsar|aundh|baner|wakad|kothrud|mg\s*road|laxmi\s*road|deccan|sb\s*road|senapati\s*bapat|koregaon\s*park|kalyani\s*nagar|hinjewadi|pimpri|chinchwad|camp|phoenix|amanora|pavillion|westend)\b/i
+  );
+  const locality = localityMatch ? localityMatch[0] : null;
+
+  const minDiscountMatch = lower.match(/\b(\d{2})\s*%\s*(off|discount|or\s*more)?/i);
+  const minDiscount = minDiscountMatch ? Number(minDiscountMatch[1]) : null;
+
+  return {
+    type: 'search',
+    rawQuery: text,
+    statusFilter,
+    categoryKeyword,
+    categoryLabel,
+    locality,
+    minDiscount
+  };
+}
+
+function isStrictClothingOffer(offer) {
+  const combined = `${offer.title || ''} ${offer.description || ''} ${offer.store_name || ''} ${offer.brand_name || ''}`;
+  if (BLOCKED_REGEX.test(combined)) return false;
+  if (NON_CLOTHING_REGEX.test(combined)) return false;
+  return true;
+}
+
+function formatDealDate(dateVal) {
+  if (!dateVal) return 'Limited Period';
+  const d = new Date(dateVal);
+  if (Number.isNaN(d.getTime())) return String(dateVal).slice(0, 10);
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata'
+  });
+}
+
+function buildWhatsAppDealsReply(offers, intent) {
+  const heading = intent.locality
+    ? `🛍️ *${intent.categoryLabel} Deals near ${intent.locality.replace(/\b\w/g, (c) => c.toUpperCase())}*`
+    : intent.statusFilter === 'ongoing_upcoming'
+      ? '🛍️ *Ongoing & Upcoming Clothing Offers*'
+      : `🛍️ *${intent.categoryLabel} Offers in Pune*`;
+
+  if (!offers || offers.length === 0) {
+    return `${heading}\n\nNo matching live clothing deals were found right now.\n\nTry one of these queries:\n• *"What's the deal today?"*\n• *"Show me men's clothing offers"*\n• *"Show me women's dresses on sale"*\n• *"Show me offers near Viman Nagar"*\n• Reply *"Menu"* to browse categories`;
+  }
+
+  const cards = offers.slice(0, 6).map((offer, idx) => {
+    const storeDisplay = offer.store_name || offer.stores?.[0]?.name || 'Pune Retail Store';
+    const brandDisplay = offer.brand_name || offer.brands?.[0]?.name || storeDisplay;
+    const localityDisplay = offer.locality || offer.stores?.[0]?.locality || 'Pune';
+    const discountDisplay =
+      offer.discount_value ||
+      (offer.discount_percentage ? `Up to ${offer.discount_percentage}% Off` : 'Special Store Offer');
+    const descClean = String(offer.description || offer.title || '')
+      .replace(/\[Link (reachable|unreachable)\]/gi, '')
+      .trim()
+      .slice(0, 115);
+    const validTill = formatDealDate(offer.end_date);
+    const statusLabel = offer.status === 'upcoming' ? 'Upcoming' : 'Ongoing';
+    const dealUrl =
+      offer.source_url ||
+      offer.url ||
+      'https://easy-shopping-app-aeme.vercel.app/feed';
+
+    return [
+      `*${idx + 1}. ${offer.title}*`,
+      `🏬 *Brand / Store:* ${brandDisplay} (${storeDisplay} • ${localityDisplay})`,
+      `🏷️ *Discount:* ${discountDisplay}`,
+      `📝 ${descClean}${descClean.length >= 115 ? '...' : ''}`,
+      `📅 *Valid till:* ${validTill} (${statusLabel})`,
+      `🔗 *Shop / View Deal:* ${dealUrl}`
+    ].join('\n');
+  });
+
+  return `${heading}\n_Showing ${cards.length} verified clothing deals from EasyShopping:_\n\n${cards.join('\n\n')}\n\n💡 Reply *"Menu"* anytime to explore more categories or search another clothing deal.`;
+}
+
+async function sendWhatsAppMessage(to, bodyText) {
+  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  if (!accessToken) {
+    console.error('[WhatsApp] Missing WHATSAPP_ACCESS_TOKEN in environment variables');
+    return;
+  }
+
+  const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'text',
+        text: { preview_url: false, body: bodyText }
+      })
+    },
+    10000
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    console.error('[WhatsApp] sendTextMessage error:', resp.status, errText);
+  }
+}
+
+async function sendWhatsAppMenu(to) {
+  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  if (!accessToken) {
+    console.error('[WhatsApp] Missing WHATSAPP_ACCESS_TOKEN in environment variables');
+    return;
+  }
+
+  const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'interactive',
+        interactive: {
+          type: 'list',
+          header: { type: 'text', text: 'EasyShopping Pune Deals' },
+          body: {
+            text: 'Welcome to EasyShopping Pune! Browse live clothing & fashion store discounts across Pune or type a search like "men\'s shirts in Viman Nagar".'
+          },
+          footer: { text: 'Verified Pune Retail & Fashion Offers' },
+          action: {
+            button: 'Browse Categories',
+            sections: [
+              {
+                title: 'Clothing Categories',
+                rows: [
+                  { id: 'cat_ongoing_upcoming', title: "Today's Top Deals", description: 'Best ongoing & upcoming Pune clothing sales' },
+                  { id: 'cat_men', title: "Men's Clothing", description: 'Shirts, jeans, kurtas, jackets & formals' },
+                  { id: 'cat_women', title: "Women's Clothing", description: 'Dresses, kurtis, sarees, ethnic & western wear' },
+                  { id: 'cat_kids', title: "Kids' Clothing", description: 'Boys, girls & infant apparel offers' },
+                  { id: 'cat_winter', title: 'Winter & Athleisure', description: 'Hoodies, sweatshirts, jackets & joggers' }
+                ]
+              }
+            ]
+          }
+        }
+      })
+    },
+    10000
+  );
+
+  if (!resp.ok) {
+    const fallbackMenu =
+      '🛍️ *Welcome to EasyShopping Pune!*\n\nTry one of these queries:\n• *"What\'s the deal today?"*\n• *"Show me men\'s clothing offers"*\n• *"Show me women\'s dresses on sale"*\n• *"Show me kids\' clothing offers"*\n• *"Show me offers near Pune"*\n• *"Show me ongoing and upcoming sales"*';
+    await sendWhatsAppMessage(to, fallbackMenu);
+  }
+}
+
+// Meta Webhook Verification Handshake
+app.get('/api/whatsapp/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && token === WHATSAPP_VERIFY_TOKEN) {
+    console.log('[WhatsApp] Webhook verified successfully by Meta!');
+    return res.status(200).send(String(challenge));
+  }
+  console.warn('[WhatsApp] Webhook verification failed. Received token:', token);
+  return res.sendStatus(403);
+});
+
+// Meta Incoming WhatsApp Messages Webhook
+app.post('/api/whatsapp/webhook', async (req, res) => {
+  // Acknowledge Meta immediately with 200 OK so Meta never retries or times out
+  res.sendStatus(200);
+
+  try {
+    const entries = req.body?.entry || [];
+    for (const entry of entries) {
+      const changes = entry?.changes || [];
+      for (const change of changes) {
+        const messages = change?.value?.messages || [];
+        for (const msg of messages) {
+          const from = msg.from;
+          const text =
+            msg.text?.body ||
+            msg.interactive?.list_reply?.title ||
+            msg.interactive?.button_reply?.title ||
+            '';
+          const selectedId =
+            msg.interactive?.list_reply?.id ||
+            msg.interactive?.button_reply?.id ||
+            null;
+
+          console.log(`[WhatsApp] Incoming message from ${from}: text="${text}", selectedId="${selectedId}"`);
+
+          const intent = parseWhatsAppClothingIntent(text, selectedId);
+          if (intent.type === 'menu') {
+            await sendWhatsAppMenu(from);
+            continue;
+          }
+
+          const { rows } = await pool.query(OFFERS_WITH_RELATIONS_SQL);
+          const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+          let matched = rows.filter((offer) => {
+            if (!isStrictClothingOffer(offer)) return false;
+            if (offer.end_date) {
+              const endIso = new Date(offer.end_date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+              if (endIso < todayIST) return false;
+            }
+            return true;
+          });
+
+          if (intent.statusFilter === 'upcoming') {
+            const upcomingOnly = matched.filter((o) => o.status === 'upcoming' || o.offer_type === 'upcoming_sale');
+            if (upcomingOnly.length > 0) matched = upcomingOnly;
+          }
+
+          if (intent.locality) {
+            const locLower = intent.locality.toLowerCase();
+            const locMatches = matched.filter((o) =>
+              `${o.locality || ''} ${o.store_name || ''} ${o.title || ''}`.toLowerCase().includes(locLower)
+            );
+            if (locMatches.length > 0) matched = locMatches;
+          }
+
+          if (intent.categoryKeyword) {
+            const catRegexMap = {
+              men: /\b(men|mens|men's|shirt|trouser|jeans|kurta|blazer|polo|t-shirt)\b/i,
+              women: /\b(women|womens|women's|dress|saree|kurti|lehenga|ethnic|top|skirt)\b/i,
+              kids: /\b(kid|kids|kids'|child|children|baby|infant|junior)\b/i,
+              winter: /\b(winter|hoodie|jacket|sweater|sweatshirt|athleisure|fleece)\b/i
+            };
+            const rx = catRegexMap[intent.categoryKeyword];
+            if (rx) {
+              const catMatches = matched.filter((o) => {
+                const catsText = Array.isArray(o.clothing_categories)
+                  ? o.clothing_categories.map((c) => `${c.master_category} ${c.sub_category}`).join(' ')
+                  : '';
+                return rx.test(`${o.title || ''} ${o.description || ''} ${catsText}`);
+              });
+              if (catMatches.length > 0) matched = catMatches;
+            }
+          }
+
+          if (intent.minDiscount) {
+            const discMatches = matched.filter((o) => Number(o.discount_percentage || 0) >= intent.minDiscount);
+            if (discMatches.length > 0) matched = discMatches;
+          }
+
+          const replyText = buildWhatsAppDealsReply(matched, intent);
+          await sendWhatsAppMessage(from, replyText);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[WhatsApp] Webhook processing error:', err);
   }
 });
 
