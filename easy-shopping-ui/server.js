@@ -1898,6 +1898,8 @@ async function sendWhatsAppMessage(to, bodyText) {
     return;
   }
 
+  console.log(`[WhatsApp] Sending text reply to ${to} (${bodyText.length} chars)...`);
+
   const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
   const resp = await fetchWithTimeout(
     url,
@@ -1918,9 +1920,11 @@ async function sendWhatsAppMessage(to, bodyText) {
     10000
   );
 
+  const respText = await resp.text();
   if (!resp.ok) {
-    const errText = await resp.text();
-    console.error('[WhatsApp] sendTextMessage error:', resp.status, errText);
+    console.error('[WhatsApp] sendTextMessage error:', resp.status, respText);
+  } else {
+    console.log('[WhatsApp] sendTextMessage OK:', resp.status, respText);
   }
 }
 
@@ -1930,6 +1934,8 @@ async function sendWhatsAppMenu(to) {
     console.error('[WhatsApp] Missing WHATSAPP_ACCESS_TOKEN in environment variables');
     return;
   }
+
+  console.log(`[WhatsApp] Sending interactive menu to ${to}...`);
 
   const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
   const resp = await fetchWithTimeout(
@@ -1973,10 +1979,14 @@ async function sendWhatsAppMenu(to) {
     10000
   );
 
+  const respText = await resp.text();
   if (!resp.ok) {
+    console.error('[WhatsApp] sendWhatsAppMenu error:', resp.status, respText);
     const fallbackMenu =
       '🛍️ *Welcome to EasyShopping Pune!*\n\nTry one of these queries:\n• *"What\'s the deal today?"*\n• *"Show me men\'s clothing offers"*\n• *"Show me women\'s dresses on sale"*\n• *"Show me kids\' clothing offers"*\n• *"Show me offers near Pune"*\n• *"Show me ongoing and upcoming sales"*';
     await sendWhatsAppMessage(to, fallbackMenu);
+  } else {
+    console.log('[WhatsApp] sendWhatsAppMenu OK:', resp.status, respText);
   }
 }
 
@@ -2004,6 +2014,11 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
     for (const entry of entries) {
       const changes = entry?.changes || [];
       for (const change of changes) {
+        const statuses = change?.value?.statuses || [];
+        for (const st of statuses) {
+          console.log(`[WhatsApp] Status update for ${st.recipient_id}: ${st.status}`, st.errors ? JSON.stringify(st.errors) : '');
+        }
+
         const messages = change?.value?.messages || [];
         for (const msg of messages) {
           const from = msg.from;
